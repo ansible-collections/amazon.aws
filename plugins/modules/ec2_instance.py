@@ -2390,6 +2390,8 @@ def handle_existing(
     state_results = ensure_instance_state(client, module, state, filters)
     alter_config_result["changed"] |= state_results.pop("changed", False)
     result = {**state_results, **alter_config_result}
+    if module.check_mode:
+        result["spec"] = build_run_instance_spec(client, module, len(existing_matches))
 
     return result
 
