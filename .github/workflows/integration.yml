@@ -184,6 +184,11 @@ jobs:
       # that tox-ansible lacked before 26.11.x. Generation reads the ImpactReport +
       # target aliases only; it does not invoke ansible-test, so it runs here from
       # the real source checkout (real dirs) with no AWS calls and no credentials.
+      # Producer: in GitHub Actions, tox-ansible appends the matrix to $GITHUB_OUTPUT
+      # as the keys jobs / scenarios / max_parallel / matrix_jobs / content_hash
+      # (bucketing.write_job_matrix); it prints to stdout only outside Actions. This
+      # is exactly the handoff a real run-tests job would consume via
+      # strategy.matrix = fromJSON(needs.<job>.outputs.jobs).
       - name: Emit time-balanced shard matrix (--gh-matrix-jobs, PR #615)
         id: bucket
         if: steps.impact.outputs.has_integration == 'true'
@@ -194,13 +199,25 @@ jobs:
           # 24 jobs / max-parallel 8 mirror the splitter branch (#3162) settings so the
           # two bucketings can be compared for the identical stimulus.
           tox --ansible --conf tox-ansible.ini --impact-file .impact.json \
-            --matrix-jobs 24 --matrix-max-parallel 8 --gh-matrix-jobs | tee .matrix.json
+            --matrix-jobs 24 --matrix-max-parallel 8 --gh-matrix-jobs
+
+      # Consumer: read the step outputs the Actions-native way and render them, proving
+      # both that #615 produced a valid shard matrix and that the GITHUB_OUTPUT wiring
+      # a real CI matrix depends on works end to end.
+      - name: Show time-balanced shard matrix
+        if: steps.impact.outputs.has_integration == 'true'
+        env:
+          JOBS_JSON: ${{ steps.bucket.outputs.jobs }}
+          SCENARIOS_JSON: ${{ steps.bucket.outputs.scenarios }}
+          MAX_PARALLEL: ${{ steps.bucket.outputs.max_parallel }}
+          MATRIX_JOBS: ${{ steps.bucket.outputs.matrix_jobs }}
+          CONTENT_HASH: ${{ steps.bucket.outputs.content_hash }}
+        run: |
+          set -euo pipefail
           python3 <<'PY'
           import json, os
-          from pathlib import Path
-          m = json.loads(Path(".matrix.json").read_text())
-          jobs = m.get("jobs", [])
-          scen = m.get("scenarios", {})
+          jobs = json.loads(os.environ.get("JOBS_JSON") or "[]")
+          scen = json.loads(os.environ.get("SCENARIOS_JSON") or "{}")
           counts = {j: len((scen.get(j) or "").split()) for j in jobs}
           total = sum(counts.values())
           print(f"[ACA-7242] #615 bucketed {total} scenarios into {len(jobs)} jobs")
@@ -211,8 +228,9 @@ jobs:
               with open(summary, "a", encoding="utf-8") as fh:
                   fh.write("## ACA-7242 #615 time-balanced shards (tox-ansible --gh-matrix-jobs)\n\n")
                   fh.write(f"tox-ansible bucketed **{total}** scenarios into **{len(jobs)}** jobs ")
-                  fh.write(f"(matrix_jobs=24, max_parallel={m.get('matrix_max_parallel', 'n/a')}).\n\n")
-                  fh.write(f"content_hash: `{m.get('content_hash', 'n/a')}`\n\n")
+                  fh.write(f"(matrix_jobs={os.environ.get('MATRIX_JOBS','n/a')}, ")
+                  fh.write(f"max_parallel={os.environ.get('MAX_PARALLEL','n/a')}).\n\n")
+                  fh.write(f"content_hash: `{os.environ.get('CONTENT_HASH','n/a')}`\n\n")
                   fh.write("| job | scenarios | targets |\n| :-- | --: | :-- |\n")
                   for j in jobs:
                       fh.write(f"| {j} | {counts[j]} | {scen.get(j, '')} |\n")
