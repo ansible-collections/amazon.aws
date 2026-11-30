@@ -251,13 +251,17 @@ jobs:
           # `-e integration-*` unresolvable (tox exits 254). Neutralise it in this
           # ephemeral CI checkout only; the committed file is untouched.
           python3 - <<'PY'
+          import re
           from pathlib import Path
           p = Path("pyproject.toml")
           s = p.read_text()
-          old = 'skip = ["integration-"]'
-          assert old in s, "expected skip entry not found in pyproject.toml"
-          p.write_text(s.replace(old, "skip = []", 1))
-          print("neutralised skip = [\"integration-\"] for this run")
+          # main's skip list has drifted over time (e.g. ["integration-"] ->
+          # ["integration-", "2.16"]); match the whole skip = [...] assignment
+          # rather than an exact literal so the probe is robust to that churn.
+          new, n = re.subn(r'(?m)^skip\s*=\s*\[[^\]]*\]', "skip = []", s, count=1)
+          assert n == 1, "no skip = [...] assignment found in [tool.tox-ansible]"
+          p.write_text(new)
+          print("neutralised the [tool.tox-ansible] skip list for this run")
           PY
           echo "---- integration envs now generated ----"
           tox --ansible --conf tox-ansible.ini --impact-file .impact.json -l | grep '^integration-' | head -5 || echo "(none)"
