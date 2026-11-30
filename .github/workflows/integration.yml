@@ -251,7 +251,7 @@ jobs:
           # `-e integration-*` unresolvable (tox exits 254). Neutralise it in this
           # ephemeral CI checkout only; the committed file is untouched.
           python3 - <<'PY'
-          import re
+          import json, re
           from pathlib import Path
           p = Path("pyproject.toml")
           s = p.read_text()
@@ -262,11 +262,29 @@ jobs:
           assert n == 1, "no skip = [...] assignment found in [tool.tox-ansible]"
           p.write_text(new)
           print("neutralised the [tool.tox-ansible] skip list for this run")
+
+          # The finder also selects hidden setup_*/prepare_* targets (deps that
+          # ansible-test pulls in automatically via meta/main.yml, not runnable by
+          # name). `ansible-test --list-targets setup_foo` FATALs with "Target
+          # pattern not matched", which is a selection nuance, not a layout failure.
+          # Probe with a copy of the report that drops them so --list-targets
+          # exercises only the directly-runnable targets.
+          rep = json.loads(Path(".impact.json").read_text())
+          targets = rep.get("integration_targets") or []
+          def runnable(t):
+              leaf = t.rstrip("/").split("/")[-1]
+              return not (leaf.startswith("setup_") or leaf.startswith("prepare"))
+          kept = [t for t in targets if runnable(t)]
+          dropped = [t for t in targets if not runnable(t)]
+          rep["integration_targets"] = kept
+          Path(".impact.probe.json").write_text(json.dumps(rep))
+          print(f"probe report: kept {len(kept)} runnable targets, dropped {len(dropped)} setup/prepare: "
+                + ", ".join(sorted(t.rstrip('/').split('/')[-1] for t in dropped)))
           PY
           echo "---- integration envs now generated ----"
-          tox --ansible --conf tox-ansible.ini --impact-file .impact.json -l | grep '^integration-' | head -5 || echo "(none)"
+          tox --ansible --conf tox-ansible.ini --impact-file .impact.probe.json -l | grep '^integration-' | head -5 || echo "(none)"
           set +e
-          tox --ansible --conf tox-ansible.ini --impact-file .impact.json \
+          tox --ansible --conf tox-ansible.ini --impact-file .impact.probe.json \
             -e "${{ env.tox_env }}" -- --list-targets > probe.log 2>&1
           rc=$?
           set -e
