@@ -1305,6 +1305,18 @@ instances:
             returned: always
             type: dict
             sample: vpc-0011223344
+spec:
+    description:
+      - The parameters passed to the EC2 RunInstances API to launch instances.
+      - In check mode, the parameters that would be passed.
+    returned: when instances are launched, and in check mode unless O(state=absent) or O(state=terminated)
+    type: dict
+    sample:
+        ClientToken: 3f8a2c9d6b1e4f7a8c0d2e5b9a1f6c3d
+        ImageId: ami-0123456789abcdef0
+        InstanceType: t3.micro
+        MaxCount: 1
+        MinCount: 1
 """
 
 import time
