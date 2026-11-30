@@ -1,0 +1,8 @@
+time=10m
+
+cloud/aws
+
+ec2_vpc_nat_gateway
+ec2_vpc_nat_gateway_info
+ec2_vpc_igw
+ec2_vpc_net

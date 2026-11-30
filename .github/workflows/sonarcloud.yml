@@ -1,14 +1,4 @@
-## SonarCloud Analysis Workflow for amazon.aws
-
-# This workflow runs SonarCloud analysis triggered by all_green workflow completion.
-#
-# FLOW: all_green completes (linters, sanity, units, coverage) → workflow_run triggers this workflow → finalize job runs
-#
-# - Triggered by: workflow_run (all_green on pull_request or push to main/stable-*)
-# - Steps: Checkout → Download coverage from all_green run → Get PR info (if PR) → Run SonarCloud scan
-# - Coverage: Unit test coverage is produced by the coverage job (via tox) in all_green and passed to SonarCloud here.
-#
-# This ensures coverage data is always available from the all_green run before analysis runs.
+# SonarCloud analysis runs after all_green completes with the full coverage report.
 #
 # What files are scanned:
 # - All files in the repository that SonarCloud can analyze
@@ -45,7 +35,7 @@ jobs:
           persist-credentials: false
 
       - name: Download coverage artifacts
-        uses: dawidd6/action-download-artifact@eab87c9830c39eff17e5a6eadb20bfb4bc880477  # v27
+        uses: dawidd6/action-download-artifact@a92c7ae74cf1df8810783758581e485ac3aaa309  # v28
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
           workflow: all_green
@@ -90,7 +80,7 @@ jobs:
           echo "SONAR_ARGS=${SONAR_ARGS}" >> $GITHUB_ENV
 
       - name: SonarCloud Scan
-        uses: SonarSource/sonarqube-scan-action@d209202bc7d53ff1cc128f7f907dac145c9d6ae9 # v8.3.0
+        uses: SonarSource/sonarqube-scan-action@59202af334b4ba7b5db01b701b8e79f8b3bef0f4 # v8.5.0
         env:
           SONAR_TOKEN: ${{ secrets.ANSIBLE_COLLECTIONS_ORG_SONAR_TOKEN_CICD_BOT }}
         with:

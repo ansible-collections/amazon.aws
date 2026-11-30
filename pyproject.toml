@@ -1,6 +1,6 @@
 [project]
 # Developer-environment metadata for uv; never built/published (tool.uv package = false).
-# Runtime/test deps stay out: requirements.txt, tests/{unit,integration}/requirements.txt.
+# Runtime/test deps stay out: requirements.txt, tests/unit/requirements.txt, tests/integration/integration.txt.
 name = "amazon-aws"
 # uv requires a version even though this project is never packaged. Not mirrored
 # from galaxy.yml on purpose, so it doesn't need bumping every release.
@@ -16,6 +16,17 @@ dev = [
     "tox-uv-bare>=1.35.0",  # lets tox provision envs via uv instead of pip
     "prek",
 ]
+# Shared by tox and the local pre-commit hook.
+ruff = [
+    # Pin exactly so a floating ruff release cannot widen the default ruleset under us.
+    "ruff==0.16.10",
+]
+# Tool pins for the tox-ansible-matrix composite action. Keep in sync with
+# .github/actions/tox-ansible-matrix/README.md.
+matrix = [
+    "tox-ansible==26.11.1",
+    "tox-uv-bare==1.37.9",
+]
 
 [tool.uv]
 package = false
@@ -26,9 +37,10 @@ package = false
 [tool.tox-ansible]
 # Persistent unit coverage for Sonar/diff-cover; pass --cov-report=xml via posargs when needed.
 coverage = true
+downstream = true
 molecule = "false"
 # Integration tests stay on GHA — do not fan out AWS-backed envs locally.
-skip = ["integration-"]
+skip = ["integration-", "2.16"]
 
 [tool.flake8]
 # Kept for flake8-cognitive-complexity (CCR001). Style linting is owned by ruff.
@@ -42,9 +54,6 @@ exclude = [".tox", "tests/output"]
 disable_error_code = ["import-untyped"]
 
 [tool.ruff]
-# Pin exactly so a floating ruff release cannot widen the default ruleset under us.
-# Keep this in sync with tox [testenv:ruff*] deps and .pre-commit-config.yaml rev.
-required-version = "==0.16.10"
 line-length = 120
 exclude = [".tox", "tests/output"]
 

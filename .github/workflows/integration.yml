@@ -1,10 +1,13 @@
 ---
 name: integration
 
-# ACA-7242 spike POC (finder branch) - SELECTION-ONLY parity POC.
+# ACA-7242 spike POC (finder branch) - SELECTION + BUCKETING parity POC.
 #   content-plugin-finder (PyPI) -> ImpactReport JSON
-#   -> tox-ansible 26.10.0 (first PyPI release carrying --impact-file, PR #607 / AAP-94164)
-#   -> report the integration targets selected (does NOT execute the AWS suite).
+#   -> tox-ansible 26.11.1 (--impact-file from PR #607 / AAP-94164, PLUS time-balanced
+#      job bucketing --gh-matrix-jobs from PR #615, released in 26.11.x)
+#   -> report the integration targets selected (does NOT execute the AWS suite)
+#   -> emit the time-balanced CI shard matrix (--gh-matrix-jobs), the job that
+#      ansible_test_splitter used to own and that tox-ansible previously lacked.
 #   -> then probe whether the scoped integration env can even start, using
 #      ansible-test --list-targets: it runs the layout check and stops, so no AWS
 #      calls and no credentials are needed.
@@ -94,7 +97,7 @@ jobs:
           python3 -m pip install -U \
             'content-plugin-finder==0.2.0' \
             'tox>=4.52.1' \
-            'tox-ansible==26.10.0'
+            'tox-ansible==26.11.1'
           python3 -c "import importlib.metadata as m; print('content-plugin-finder', m.version('content-plugin-finder')); print('tox-ansible', m.version('tox-ansible'))"
 
       # Evidence for the DevTools thread: show that the source tree and the built
@@ -174,6 +177,46 @@ jobs:
           set -euo pipefail
           echo "::notice::tox-ansible env list with --impact-file (.impact.json)"
           tox --ansible --conf tox-ansible.ini --impact-file .impact.json -l
+
+      # The #615 capability: emit a time-balanced CI shard matrix from the same
+      # ImpactReport. This is the job ansible_test_splitter used to own (FFD
+      # bin-packing selected targets across N jobs using aliases timing hints) and
+      # that tox-ansible lacked before 26.11.x. Generation reads the ImpactReport +
+      # target aliases only; it does not invoke ansible-test, so it runs here from
+      # the real source checkout (real dirs) with no AWS calls and no credentials.
+      - name: Emit time-balanced shard matrix (--gh-matrix-jobs, PR #615)
+        id: bucket
+        if: steps.impact.outputs.has_integration == 'true'
+        working-directory: ${{ env.amazon_dir }}
+        run: |
+          set -euo pipefail
+          echo "::notice::tox-ansible --gh-matrix-jobs (time-balanced shards from .impact.json)"
+          # 24 jobs / max-parallel 8 mirror the splitter branch (#3162) settings so the
+          # two bucketings can be compared for the identical stimulus.
+          tox --ansible --conf tox-ansible.ini --impact-file .impact.json \
+            --matrix-jobs 24 --matrix-max-parallel 8 --gh-matrix-jobs | tee .matrix.json
+          python3 <<'PY'
+          import json, os
+          from pathlib import Path
+          m = json.loads(Path(".matrix.json").read_text())
+          jobs = m.get("jobs", [])
+          scen = m.get("scenarios", {})
+          counts = {j: len((scen.get(j) or "").split()) for j in jobs}
+          total = sum(counts.values())
+          print(f"[ACA-7242] #615 bucketed {total} scenarios into {len(jobs)} jobs")
+          for j in jobs:
+              print(f"  {j}: {counts[j]} -> {scen.get(j, '')}")
+          summary = os.environ.get("GITHUB_STEP_SUMMARY")
+          if summary:
+              with open(summary, "a", encoding="utf-8") as fh:
+                  fh.write("## ACA-7242 #615 time-balanced shards (tox-ansible --gh-matrix-jobs)\n\n")
+                  fh.write(f"tox-ansible bucketed **{total}** scenarios into **{len(jobs)}** jobs ")
+                  fh.write(f"(matrix_jobs=24, max_parallel={m.get('matrix_max_parallel', 'n/a')}).\n\n")
+                  fh.write(f"content_hash: `{m.get('content_hash', 'n/a')}`\n\n")
+                  fh.write("| job | scenarios | targets |\n| :-- | --: | :-- |\n")
+                  for j in jobs:
+                      fh.write(f"| {j} | {counts[j]} | {scen.get(j, '')} |\n")
+          PY
 
       # Does the scoped integration env actually start, or does ansible-test abort
       # because the installed collection copy has no tests/integration/targets/?
