@@ -54,12 +54,12 @@ repos:
         types: [python]
 
   - repo: https://github.com/astral-sh/uv-pre-commit
-    rev: 0.13.9
+    rev: 0.13.10
     hooks:
       - id: uv-lock
 
   - repo: https://github.com/ansible/ansible-lint
-    rev: v26.6.0
+    rev: v26.11.1
     hooks:
       - id: ansible-lint
         args: [--offline]
