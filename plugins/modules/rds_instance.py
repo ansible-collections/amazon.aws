@@ -47,18 +47,18 @@ options:
                 type: str
                 required: true
                 choices:
-                  - system-update
+                  - ca-certificate-rotation
                   - db-upgrade
                   - hardware-maintenance
-                  - ca-certificate-rotation
-                  - db-setting-change
+                  - os-upgrade
+                  - system-update
             opt_in_type:
                 description:
                   - The type of opt-in request, or to undo an opt-in request.
                   - V(immediate) applies the maintenance action immediately.
                   - V(next-maintenance) applies the maintenance action during the next maintenance window.
-                  - V(undo-opt-in) cancels any existing O(apply_pending_maintenance_action.opt_in_type) request of
-                    type V(immediate) or V(next-maintenance).
+                  - V(undo-opt-in) cancels an existing V(next-maintenance) opt-in request.
+                    An V(immediate) opt-in cannot be undone.
                 type: str
                 required: true
                 choices:
@@ -1614,7 +1614,12 @@ def ensure_pending_maintenance_action(client, module: AnsibleAWSModule, instance
     opt_in_type = requested["opt_in_type"]
 
     if not instance:
-        return False
+        module.fail_json(
+            msg=(
+                f"DB instance {module.params['db_instance_identifier']} does not exist; "
+                "cannot apply pending maintenance action"
+            )
+        )
     resource_arn = instance["DBInstanceArn"]
 
     try:
@@ -1753,11 +1758,11 @@ def main():
                     type="str",
                     required=True,
                     choices=[
-                        "system-update",
+                        "ca-certificate-rotation",
                         "db-upgrade",
                         "hardware-maintenance",
-                        "ca-certificate-rotation",
-                        "db-setting-change",
+                        "os-upgrade",
+                        "system-update",
                     ],
                 ),
                 opt_in_type=dict(
@@ -1939,6 +1944,8 @@ def main():
 
             # Apply a pending maintenance action if requested
             if module.params.get("apply_pending_maintenance_action"):
+                if not instance:
+                    instance = get_instance(client, module, instance_id)
                 changed |= ensure_pending_maintenance_action(client, module, instance)
 
             # Check IAM roles
