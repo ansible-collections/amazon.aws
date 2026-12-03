@@ -360,6 +360,46 @@ EXAMPLES = r"""
             TargetGroupName: # Required. The name of the target group
     state: present
 
+# Manage ALB tags declaratively
+# The ``tags`` parameter drives tag state: keys you list are added or updated, and
+# (because ``purge_tags`` defaults to ``true``) keys already on the ALB but omitted
+# here are removed. ``aws:``-prefixed tags are managed by AWS and are never purged.
+- amazon.aws.elb_application_lb:
+    name: myalb
+    subnets:
+      - subnet-012345678
+      - subnet-abcdef000
+    security_groups:
+      - sg-12345678
+    state: present
+    tags:
+      Environment: production
+      Owner: platform-team
+
+# Additive tag update: keep existing tags and only add/update the listed ones
+- amazon.aws.elb_application_lb:
+    name: myalb
+    subnets:
+      - subnet-012345678
+      - subnet-abcdef000
+    security_groups:
+      - sg-12345678
+    state: present
+    purge_tags: false
+    tags:
+      CostCenter: "1234"
+
+# Remove all non-AWS tags from an ALB (relies on the default purge_tags: true)
+- amazon.aws.elb_application_lb:
+    name: myalb
+    subnets:
+      - subnet-012345678
+      - subnet-abcdef000
+    security_groups:
+      - sg-12345678
+    state: present
+    tags: {}
+
 # Remove an ALB
 - amazon.aws.elb_application_lb:
     name: myalb

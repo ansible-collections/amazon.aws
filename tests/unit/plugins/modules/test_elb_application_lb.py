@@ -151,6 +151,78 @@ class TestUpdateAlbTags:
         alb_obj.modify_tags.assert_called_once()
 
 
+class TestUpdateAlbTagsEndToEnd:
+    """Tests for _update_alb_tags driving the real compare_aws_tags helper.
+
+    Unlike TestUpdateAlbTags (which mocks compare_aws_tags and only checks control
+    flow), these exercise the actual add / update / remove-by-omission / no-op diff
+    logic the module relies on. Only _exit_if_check_mode is patched out; the alb_obj
+    is a MagicMock carrying realistic current (elb["tags"]) and desired (tags) state.
+    """
+
+    @staticmethod
+    def _make_alb(current_tags, desired_tags, purge_tags=True):
+        alb_obj = MagicMock()
+        alb_obj.check_mode = False
+        alb_obj.purge_tags = purge_tags
+        # current tags as returned by the API: list of {Key, Value}
+        alb_obj.elb = {"tags": [{"Key": k, "Value": v} for k, v in current_tags.items()]}
+        # desired tags as stored on the object: boto3 tag list
+        alb_obj.tags = [{"Key": k, "Value": v} for k, v in desired_tags.items()]
+        return alb_obj
+
+    @patch("ansible_collections.amazon.aws.plugins.modules.elb_application_lb._exit_if_check_mode")
+    def test_add_tag(self, mock_exit):
+        """A new key is added via modify_tags; nothing is deleted."""
+        alb_obj = self._make_alb({"Name": "test"}, {"Name": "test", "Env": "prod"})
+
+        elb_application_lb._update_alb_tags(alb_obj)
+
+        alb_obj.modify_tags.assert_called_once()
+        alb_obj.delete_tags.assert_not_called()
+
+    @patch("ansible_collections.amazon.aws.plugins.modules.elb_application_lb._exit_if_check_mode")
+    def test_update_tag_value(self, mock_exit):
+        """A changed value triggers modify_tags; nothing is deleted."""
+        alb_obj = self._make_alb({"Env": "staging"}, {"Env": "prod"})
+
+        elb_application_lb._update_alb_tags(alb_obj)
+
+        alb_obj.modify_tags.assert_called_once()
+        alb_obj.delete_tags.assert_not_called()
+
+    @patch("ansible_collections.amazon.aws.plugins.modules.elb_application_lb._exit_if_check_mode")
+    def test_remove_tag_by_omission_purges(self, mock_exit):
+        """With purge_tags=True, an omitted key is deleted and nothing is modified."""
+        alb_obj = self._make_alb({"Name": "test", "Old": "value"}, {"Name": "test"})
+
+        elb_application_lb._update_alb_tags(alb_obj)
+
+        alb_obj.delete_tags.assert_called_once_with(["Old"])
+        alb_obj.modify_tags.assert_not_called()
+
+    @patch("ansible_collections.amazon.aws.plugins.modules.elb_application_lb._exit_if_check_mode")
+    def test_no_op_when_converged(self, mock_exit):
+        """Identical desired and current tags make no API calls (idempotency)."""
+        alb_obj = self._make_alb({"Name": "test", "Env": "prod"}, {"Name": "test", "Env": "prod"})
+
+        elb_application_lb._update_alb_tags(alb_obj)
+
+        alb_obj.modify_tags.assert_not_called()
+        alb_obj.delete_tags.assert_not_called()
+        mock_exit.assert_not_called()
+
+    @patch("ansible_collections.amazon.aws.plugins.modules.elb_application_lb._exit_if_check_mode")
+    def test_additive_update_does_not_purge(self, mock_exit):
+        """With purge_tags=False, an omitted key is kept (not deleted)."""
+        alb_obj = self._make_alb({"Keep": "yes"}, {"New": "tag"}, purge_tags=False)
+
+        elb_application_lb._update_alb_tags(alb_obj)
+
+        alb_obj.modify_tags.assert_called_once()
+        alb_obj.delete_tags.assert_not_called()
+
+
 class TestUpdateExistingAlbProperties:
     """Tests for _update_existing_alb_properties helper function"""
 

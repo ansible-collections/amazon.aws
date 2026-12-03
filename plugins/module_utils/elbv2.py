@@ -314,6 +314,8 @@ class ElasticLoadBalancerV2:
 
         :return:
         """
+        if not tags_to_delete:
+            return
         self.changed |= remove_tags(self.connection, [self.elb["LoadBalancerArn"]], tags_to_delete)
 
     def modify_tags(self) -> None:
@@ -322,6 +324,8 @@ class ElasticLoadBalancerV2:
 
         :return:
         """
+        if not self.tags:
+            return
         self.changed |= add_tags(self.connection, [self.elb["LoadBalancerArn"]], self.tags)
 
     def delete(self) -> None:
