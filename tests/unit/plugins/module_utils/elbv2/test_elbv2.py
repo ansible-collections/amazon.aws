@@ -903,3 +903,84 @@ class TestCompareSubnets:
 
         result = elb.compare_subnets()
         assert result is True
+
+
+class TestElbTagMethods:
+    """Tests for the ElasticLoadBalancerV2 tag methods: get_elb_tags, delete_tags, modify_tags"""
+
+    ARN = "arn:aws:elasticloadbalancing:us-east-1:123456789012:loadbalancer/app/test/123"
+
+    @patch("ansible_collections.amazon.aws.plugins.module_utils.elbv2.describe_tags")
+    @patch.object(elbv2.ElasticLoadBalancerV2, "__init__", lambda self, *args, **kwargs: None)
+    def test_get_elb_tags_returns_current_tags(self, m_describe_tags):
+        """get_elb_tags returns the Tags of the first tag description"""
+        elb = elbv2.ElasticLoadBalancerV2(None, None)
+        elb.connection = MagicMock()
+        elb.elb = {"LoadBalancerArn": self.ARN}
+        m_describe_tags.return_value = [{"ResourceArn": self.ARN, "Tags": {"Env": "prod"}}]
+
+        result = elb.get_elb_tags()
+
+        m_describe_tags.assert_called_once_with(elb.connection, resource_arns=[self.ARN])
+        assert result == {"Env": "prod"}
+
+    @patch("ansible_collections.amazon.aws.plugins.module_utils.elbv2.remove_tags")
+    @patch.object(elbv2.ElasticLoadBalancerV2, "__init__", lambda self, *args, **kwargs: None)
+    def test_delete_tags_removes_and_sets_changed(self, m_remove_tags):
+        """delete_tags calls remove_tags with the keys and flips changed to True"""
+        elb = elbv2.ElasticLoadBalancerV2(None, None)
+        elb.connection = MagicMock()
+        elb.elb = {"LoadBalancerArn": self.ARN}
+        elb.changed = False
+        m_remove_tags.return_value = True
+
+        elb.delete_tags(["Old"])
+
+        m_remove_tags.assert_called_once_with(elb.connection, [self.ARN], ["Old"])
+        assert elb.changed is True
+
+    @patch("ansible_collections.amazon.aws.plugins.module_utils.elbv2.remove_tags")
+    @patch.object(elbv2.ElasticLoadBalancerV2, "__init__", lambda self, *args, **kwargs: None)
+    def test_delete_tags_noop_on_empty(self, m_remove_tags):
+        """delete_tags with no keys does not call remove_tags and leaves changed untouched"""
+        elb = elbv2.ElasticLoadBalancerV2(None, None)
+        elb.connection = MagicMock()
+        elb.elb = {"LoadBalancerArn": self.ARN}
+        elb.changed = False
+
+        elb.delete_tags([])
+
+        m_remove_tags.assert_not_called()
+        assert elb.changed is False
+
+    @patch("ansible_collections.amazon.aws.plugins.module_utils.elbv2.add_tags")
+    @patch.object(elbv2.ElasticLoadBalancerV2, "__init__", lambda self, *args, **kwargs: None)
+    def test_modify_tags_adds_and_sets_changed(self, m_add_tags):
+        """modify_tags calls add_tags with the desired tags and flips changed to True"""
+        elb = elbv2.ElasticLoadBalancerV2(None, None)
+        elb.connection = MagicMock()
+        elb.elb = {"LoadBalancerArn": self.ARN}
+        elb.tags = [{"Key": "Env", "Value": "prod"}]
+        elb.changed = False
+        m_add_tags.return_value = True
+
+        elb.modify_tags()
+
+        m_add_tags.assert_called_once_with(elb.connection, [self.ARN], [{"Key": "Env", "Value": "prod"}])
+        assert elb.changed is True
+
+    @patch("ansible_collections.amazon.aws.plugins.module_utils.elbv2.add_tags")
+    @patch.object(elbv2.ElasticLoadBalancerV2, "__init__", lambda self, *args, **kwargs: None)
+    def test_modify_tags_noop_on_empty(self, m_add_tags):
+        """modify_tags with empty/None tags does not call add_tags and leaves changed untouched"""
+        elb = elbv2.ElasticLoadBalancerV2(None, None)
+        elb.connection = MagicMock()
+        elb.elb = {"LoadBalancerArn": self.ARN}
+        elb.changed = False
+
+        for empty in (None, [], {}):
+            elb.tags = empty
+            elb.modify_tags()
+
+        m_add_tags.assert_not_called()
+        assert elb.changed is False
