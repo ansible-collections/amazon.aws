@@ -4,6 +4,27 @@ amazon.aws Release Notes
 
 .. contents:: Topics
 
+v12.2.0
+=======
+
+Release Summary
+---------------
+
+This minor release includes bugfixes for the ``ec2_snapshot`` and ``elb_application_lb`` modules, documentation for declarative ALB tag management, and testing updates for the Unified Testing Strategy (tox-ansible migration and dependency consolidation).
+
+Minor Changes
+-------------
+
+- elb_application_lb - document declarative tag management (add, update, and remove-by-omission via ``tags``/``purge_tags``) with new examples (https://github.com/ansible-collections/amazon.aws/pull/3278).
+- tests - consolidate dependency files into a ``meta/ee-*`` runtime layout and a ``tests/`` test-only layout with compiled lockfiles, per the Unified Testing Strategy dependency design (https://github.com/ansible-collections/amazon.aws/pull/3194).
+- tests - migrate local unit and sanity tox environments to tox-ansible; keep unit-constraints for oldest SDK pins (https://github.com/ansible-collections/amazon.aws/pull/3149).
+
+Bugfixes
+--------
+
+- ec2_snapshot - fix idempotency when ``modify_create_vol_permission=true`` and ``purge_create_vol_permission=false``, the module no longer reports a change when the requested ``user_ids`` or ``group_names`` are already a subset of the existing ``createVolumePermission`` entries (https://github.com/ansible-collections/amazon.aws/pull/3184).
+- elb_application_lb - guard the internal ELBv2 tag helpers against being invoked with no tags to change, avoiding a redundant ``add_tags``/``remove_tags`` API call that AWS rejects for an empty tag set (https://github.com/ansible-collections/amazon.aws/pull/3278).
+
 v12.1.0
 =======
 

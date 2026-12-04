@@ -1,5 +1,0 @@
----
-bugfixes:
-  - elb_application_lb - guard the internal ELBv2 tag helpers against being invoked with no tags to change, avoiding a redundant ``add_tags``/``remove_tags`` API call that AWS rejects for an empty tag set (https://github.com/ansible-collections/amazon.aws/pull/3278).
-minor_changes:
-  - elb_application_lb - document declarative tag management (add, update, and remove-by-omission via ``tags``/``purge_tags``) with new examples (https://github.com/ansible-collections/amazon.aws/pull/3278).
