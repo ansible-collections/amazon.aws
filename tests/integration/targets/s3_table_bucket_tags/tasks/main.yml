@@ -1,0 +1,160 @@
+---
+# Managing S3 table bucket tags requires botocore >= 1.40.68, so these scenarios are split out of
+# the s3_table_bucket target and run under a virtualenv with that botocore version.
+- name: Integration tests for s3_table_bucket tag management
+  module_defaults:
+    group/aws:
+      access_key: "{{ aws_access_key }}"
+      secret_key: "{{ aws_secret_key }}"
+      session_token: "{{ security_token | default(omit) }}"
+      region: "{{ aws_region }}"
+  vars:
+    ansible_python_interpreter: "{{ botocore_virtualenv_interpreter }}"
+  block:
+    # Create with tags (check mode / real / rerun)
+    - name: Create a table bucket with tags (check_mode)
+      amazon.aws.s3_table_bucket:
+        table_bucket_name: "{{ s3_table_bucket_name }}"
+        tags:
+          Phase: "initial"
+        state: present
+      check_mode: true
+      register: _create_check
+
+    - name: Assert check mode reports the pending creation
+      ansible.builtin.assert:
+        that:
+          - _create_check is changed
+          - "_create_check.msg is match('Check mode: would have .*')"
+          - _create_check.table_bucket == {}
+
+    - name: Assert the table bucket was not created
+      amazon.aws.s3_table_bucket_info:
+        table_bucket_name: "{{ s3_table_bucket_name }}"
+      register: _info_after_check
+      failed_when: _info_after_check.table_buckets | length > 0
+
+    - name: Create a table bucket with tags
+      amazon.aws.s3_table_bucket:
+        table_bucket_name: "{{ s3_table_bucket_name }}"
+        tags:
+          Phase: "initial"
+        state: present
+      register: _create
+
+    - name: Assert the table bucket was created with the tags
+      ansible.builtin.assert:
+        that:
+          - _create is changed
+          - _create.table_bucket.name == s3_table_bucket_name
+          - "_create.table_bucket.tags == {'Phase': 'initial'}"
+
+    - name: Create the same table bucket with tags again (idempotency)
+      amazon.aws.s3_table_bucket:
+        table_bucket_name: "{{ s3_table_bucket_name }}"
+        tags:
+          Phase: "initial"
+        state: present
+      register: _create_rerun
+
+    - name: Assert nothing changed
+      ansible.builtin.assert:
+        that:
+          - _create_rerun is not changed
+          - "_create_rerun.table_bucket.tags == {'Phase': 'initial'}"
+
+    # Replace tags with purge_tags=true (check mode / real / rerun)
+    - name: Replace the tags on the table bucket (check_mode)
+      amazon.aws.s3_table_bucket:
+        table_bucket_name: "{{ s3_table_bucket_name }}"
+        tags:
+          Phase: "updated"
+        state: present
+      check_mode: true
+      register: _replace_check
+
+    - name: Assert check mode reports the pending update
+      ansible.builtin.assert:
+        that:
+          - _replace_check is changed
+          - "_replace_check.msg is match('Check mode: would have .*')"
+          - "_replace_check.table_bucket.tags == {'Phase': 'initial'}"
+
+    - name: Replace the tags on the table bucket
+      amazon.aws.s3_table_bucket:
+        table_bucket_name: "{{ s3_table_bucket_name }}"
+        tags:
+          Phase: "updated"
+        state: present
+      register: _replace
+
+    - name: Assert the tags were replaced
+      ansible.builtin.assert:
+        that:
+          - _replace is changed
+          - "_replace.table_bucket.tags == {'Phase': 'updated'}"
+          - _replace.table_bucket.arn == _create.table_bucket.arn
+
+    - name: Replace the tags on the table bucket again (idempotency)
+      amazon.aws.s3_table_bucket:
+        table_bucket_name: "{{ s3_table_bucket_name }}"
+        tags:
+          Phase: "updated"
+        state: present
+      register: _replace_rerun
+
+    - name: Assert nothing changed
+      ansible.builtin.assert:
+        that:
+          - _replace_rerun is not changed
+
+    # Add a tag with purge_tags=false (real / rerun)
+    - name: Add a tag without purging existing tags
+      amazon.aws.s3_table_bucket:
+        table_bucket_name: "{{ s3_table_bucket_name }}"
+        tags:
+          Owner: "ansible"
+        purge_tags: false
+        state: present
+      register: _add
+
+    - name: Assert the tag was added and existing tags were kept
+      ansible.builtin.assert:
+        that:
+          - _add is changed
+          - "_add.table_bucket.tags == {'Phase': 'updated', 'Owner': 'ansible'}"
+
+    - name: Add the same tag without purging again (idempotency)
+      amazon.aws.s3_table_bucket:
+        table_bucket_name: "{{ s3_table_bucket_name }}"
+        tags:
+          Owner: "ansible"
+        purge_tags: false
+        state: present
+      register: _add_rerun
+
+    - name: Assert nothing changed
+      ansible.builtin.assert:
+        that:
+          - _add_rerun is not changed
+
+    # Remove all tags
+    - name: Remove all tags from the table bucket
+      amazon.aws.s3_table_bucket:
+        table_bucket_name: "{{ s3_table_bucket_name }}"
+        tags: {}
+        state: present
+      register: _clear
+
+    - name: Assert all tags were removed
+      ansible.builtin.assert:
+        that:
+          - _clear is changed
+          - _clear.table_bucket.tags == {}
+
+  always:
+    - name: Delete the table bucket
+      amazon.aws.s3_table_bucket:
+        table_bucket_name: "{{ s3_table_bucket_name }}"
+        state: absent
+      ignore_errors: true

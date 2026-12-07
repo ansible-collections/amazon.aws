@@ -1,0 +1,2 @@
+---
+s3_table_bucket_name: "{{ tiny_prefix }}-tags-tb"

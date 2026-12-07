@@ -1,0 +1,6 @@
+time=5m
+
+cloud/aws
+
+s3_table_bucket
+s3_table_bucket_info
