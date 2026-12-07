@@ -32,6 +32,9 @@
 A set of helper functions designed to help with initializing boto3/botocore
 connections.
 """
+# ACA-7242 spike no-op: botocore.py is imported transitively by ~140 integration
+# targets, so touching it exercises the finder's broad reverse-dependency fan-out
+# and fills the time-balanced --gh-matrix-jobs shard matrix. No functional change.
 
 from __future__ import annotations
 
