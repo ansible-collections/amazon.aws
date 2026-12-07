@@ -15,4 +15,4 @@ concurrency:
 
 jobs:
   call:
-    uses: ansible-collections/partner-certification-checker/.github/workflows/certification-reusable.yml@0b3575fff9a50e8057134e01862c52450648c3fc # v6.0.0
+    uses: ansible-collections/partner-certification-checker/.github/workflows/certification-reusable.yml@cc3a031e4875784f2b57a3072c8ffd27b3643ac8  # v7.0.0
