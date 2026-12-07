@@ -204,9 +204,7 @@ def create_or_update_role(module: AnsibleAWSModule, client: Any) -> None:
     changed = False
 
     try:
-        role = create_service_linked_role(
-            client, service_name, description=description, custom_suffix=custom_suffix
-        )
+        role = create_service_linked_role(client, service_name, description=description, custom_suffix=custom_suffix)
         changed = True
         role_name = role["RoleName"]
     except AnsibleIAMError as e:
@@ -224,9 +222,7 @@ def create_or_update_role(module: AnsibleAWSModule, client: Any) -> None:
     current_tags = role.get("Tags", {})
     purge_tags = module.params.get("purge_tags")
     tags = module.params.get("tags")
-    changed |= update_role_tags(
-        client, module.check_mode, role_name, tags, purge_tags, current_tags
-    )
+    changed |= update_role_tags(client, module.check_mode, role_name, tags, purge_tags, current_tags)
 
     role = get_iam_role(client, role_name)
     camel_role = normalize_iam_role(role)
@@ -275,16 +271,12 @@ def delete_role(module: AnsibleAWSModule, client: Any) -> None:
         wait_timeout = module.params.get("wait_timeout")
         time_end = time.time() + wait_timeout
         while time.time() < time_end:
-            deletion_status = get_service_linked_role_deletion_status(
-                client, deletion_task_id
-            )
+            deletion_status = get_service_linked_role_deletion_status(client, deletion_task_id)
             status = deletion_status.get("Status")
             if status == "SUCCEEDED":
                 module.exit_json(changed=True)
             if status == "FAILED":
-                reason = deletion_status.get("Reason", {}).get(
-                    "Reason", "Unknown reason"
-                )
+                reason = deletion_status.get("Reason", {}).get("Reason", "Unknown reason")
                 module.fail_json(msg=f"Role deletion failed: {reason}")
             time.sleep(1.0)
 
