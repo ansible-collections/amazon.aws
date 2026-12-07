@@ -1,2 +1,3 @@
 ---
 role_custom_suffix: "{{ tiny_prefix }}"
+aws_test_service_name: autoscaling.amazonaws.com
