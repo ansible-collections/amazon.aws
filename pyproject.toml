@@ -25,7 +25,7 @@ ruff = [
 # .github/actions/tox-ansible-matrix/README.md.
 matrix = [
     "tox-ansible==26.11.1",
-    "tox-uv-bare==1.37.9",
+    "tox-uv-bare==1.37.10",
 ]
 
 [tool.uv]
