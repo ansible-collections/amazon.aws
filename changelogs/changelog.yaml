@@ -4443,4 +4443,4 @@ releases:
     fragments:
     - 11.5.2.yml
     - ec2_snapshot-create_vol_permission-idempotency.yml
-    release_date: '2026-12-04'
+    release_date: '2026-12-08'
