@@ -19,14 +19,14 @@ from .errors import AWSErrorHandler
 from .exceptions import AnsibleAWSError
 from .retries import AWSRetry
 from .tagging import ansible_dict_to_boto3_tag_list
+from .tagging import boto3_tag_list_to_ansible_dict
+from .tagging import compare_aws_tags
 from .transformation import AnsibleAWSResource
 from .transformation import AnsibleAWSResourceList
 from .transformation import BotoResource
 from .transformation import BotoResourceList
 from .transformation import boto3_resource_list_to_ansible_dict
 from .transformation import boto3_resource_to_ansible_dict
-from .tagging import boto3_tag_list_to_ansible_dict
-from .tagging import compare_aws_tags
 
 
 class AnsibleIAMError(AnsibleAWSError):
