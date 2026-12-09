@@ -1,0 +1,10 @@
+---
+cluster_name_main: "{{ resource_prefix }}-main"
+cluster_name_renamed: "{{ resource_prefix }}-renamed"
+cluster_name_dup: "{{ resource_prefix }}-dup"
+cluster_name_dup2: "{{ resource_prefix }}-dup2"
+cluster_name_nowait: "{{ resource_prefix }}-nowait"
+kms_key_alias: "{{ resource_prefix }}-dsql"
+cluster_tags:
+  Environment: integration
+  Owner: ansible-test

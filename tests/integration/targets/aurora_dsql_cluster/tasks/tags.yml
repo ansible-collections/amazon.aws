@@ -1,0 +1,163 @@
+---
+# Scenarios 9-12: tags, Name tag handling and rename
+- name: Add a tag without purging - check mode
+  amazon.aws.aurora_dsql_cluster:
+    name: "{{ cluster_name_main }}"
+    tags:
+      Extra: added
+    purge_tags: false
+  check_mode: true
+  register: result
+
+- name: Assert that check mode would have added the tag
+  ansible.builtin.assert:
+    that:
+      - result is changed
+      - 'result.msg == "Check mode: would have updated cluster " ~ main_identifier ~ "."'
+      - "'Extra' not in result.cluster.tags"
+
+- name: Add a tag without purging
+  amazon.aws.aurora_dsql_cluster:
+    name: "{{ cluster_name_main }}"
+    tags:
+      Extra: added
+    purge_tags: false
+  register: result
+
+- name: Assert that the tag was added and the others kept
+  ansible.builtin.assert:
+    that:
+      - result is changed
+      - result.msg == "Updated cluster " ~ main_identifier ~ "."
+      - 'result.cluster.tags == cluster_tags | combine({"Name": cluster_name_main, "Extra": "added"})'
+
+- name: Add a tag without purging again
+  amazon.aws.aurora_dsql_cluster:
+    name: "{{ cluster_name_main }}"
+    tags:
+      Extra: added
+    purge_tags: false
+  register: result
+
+- name: Assert that adding the tag again changed nothing
+  ansible.builtin.assert:
+    that:
+      - result is not changed
+      - result.msg == "No changes needed for cluster " ~ main_identifier ~ "."
+
+- name: Purge every tag - check mode
+  amazon.aws.aurora_dsql_cluster:
+    name: "{{ cluster_name_main }}"
+    tags: {}
+  check_mode: true
+  register: result
+
+- name: Assert that check mode would have purged the tags
+  ansible.builtin.assert:
+    that:
+      - result is changed
+      - 'result.msg == "Check mode: would have updated cluster " ~ main_identifier ~ "."'
+
+- name: Purge every tag
+  amazon.aws.aurora_dsql_cluster:
+    name: "{{ cluster_name_main }}"
+    tags: {}
+  register: result
+
+- name: Assert that only the Name tag is left
+  ansible.builtin.assert:
+    that:
+      - result is changed
+      - 'result.cluster.tags == {"Name": cluster_name_main}'
+      - result.cluster.name == cluster_name_main
+
+- name: Purge every tag again
+  amazon.aws.aurora_dsql_cluster:
+    name: "{{ cluster_name_main }}"
+    tags: {}
+  register: result
+
+- name: Assert that purging again changed nothing
+  ansible.builtin.assert:
+    that:
+      - result is not changed
+
+- name: Set tags by identifier only
+  amazon.aws.aurora_dsql_cluster:
+    identifier: "{{ main_identifier }}"
+    tags: "{{ cluster_tags }}"
+  register: result
+
+- name: Assert that the Name tag survives an update without name
+  ansible.builtin.assert:
+    that:
+      - result is changed
+      - 'result.cluster.tags == cluster_tags | combine({"Name": cluster_name_main})'
+      - result.cluster.name == cluster_name_main
+
+- name: Set tags by identifier only again
+  amazon.aws.aurora_dsql_cluster:
+    identifier: "{{ main_identifier }}"
+    tags: "{{ cluster_tags }}"
+  register: result
+
+- name: Assert that setting the tags again changed nothing
+  ansible.builtin.assert:
+    that:
+      - result is not changed
+
+- name: Rename the cluster - check mode
+  amazon.aws.aurora_dsql_cluster:
+    identifier: "{{ main_identifier }}"
+    name: "{{ cluster_name_renamed }}"
+  check_mode: true
+  register: result
+
+- name: Assert that check mode would have renamed the cluster
+  ansible.builtin.assert:
+    that:
+      - result is changed
+      - 'result.msg == "Check mode: would have updated cluster " ~ main_identifier ~ "."'
+      - result.cluster.name == cluster_name_main
+
+- name: Rename the cluster
+  amazon.aws.aurora_dsql_cluster:
+    identifier: "{{ main_identifier }}"
+    name: "{{ cluster_name_renamed }}"
+  register: result
+
+- name: Assert that the cluster was renamed and its other tags kept
+  ansible.builtin.assert:
+    that:
+      - result is changed
+      - result.cluster.identifier == main_identifier
+      - result.cluster.name == cluster_name_renamed
+      - 'result.cluster.tags == cluster_tags | combine({"Name": cluster_name_renamed})'
+
+- name: Rename the cluster again
+  amazon.aws.aurora_dsql_cluster:
+    identifier: "{{ main_identifier }}"
+    name: "{{ cluster_name_renamed }}"
+  register: result
+
+- name: Assert that renaming again changed nothing
+  ansible.builtin.assert:
+    that:
+      - result is not changed
+
+- name: Look up the old name
+  amazon.aws.aurora_dsql_cluster_info:
+    name: "{{ cluster_name_main }}"
+  register: info_old_name
+
+- name: Look up the new name
+  amazon.aws.aurora_dsql_cluster_info:
+    name: "{{ cluster_name_renamed }}"
+  register: info_new_name
+
+- name: Assert that only the new name finds the cluster
+  ansible.builtin.assert:
+    that:
+      - info_old_name.clusters == []
+      - info_new_name.clusters | length == 1
+      - info_new_name.clusters[0].arn == main_arn

@@ -1,0 +1,88 @@
+---
+# Scenarios 4-8: create, idempotency and lookups
+- name: Create main cluster - check mode
+  amazon.aws.aurora_dsql_cluster:
+    name: "{{ cluster_name_main }}"
+    deletion_protection_enabled: true
+    tags: "{{ cluster_tags }}"
+  check_mode: true
+  register: result
+
+- name: Assert that check mode would have created the cluster
+  ansible.builtin.assert:
+    that:
+      - result is changed
+      - 'result.msg == "Check mode: would have created a cluster."'
+      - result.cluster == {}
+
+- name: Create main cluster
+  amazon.aws.aurora_dsql_cluster:
+    name: "{{ cluster_name_main }}"
+    deletion_protection_enabled: true
+    tags: "{{ cluster_tags }}"
+  register: result
+
+- name: Record the main cluster identifier and ARN
+  ansible.builtin.set_fact:
+    main_identifier: "{{ result.cluster.identifier }}"
+    main_arn: "{{ result.cluster.arn }}"
+
+- name: Assert that the main cluster was created
+  ansible.builtin.assert:
+    that:
+      - result is changed
+      - result.msg == "Created cluster " ~ main_identifier ~ "."
+      - result.cluster.name == cluster_name_main
+      - main_identifier | length == 26
+      - main_arn.endswith(":cluster/" ~ main_identifier)
+      - result.cluster.status in ["ACTIVE", "IDLE"]
+      - 'result.cluster.tags == cluster_tags | combine({"Name": cluster_name_main})'
+      - result.cluster.deletion_protection_enabled
+      - result.cluster.encryption_details.encryption_type == "AWS_OWNED_KMS_KEY"
+      - "'creation_time' in result.cluster"
+
+- name: Create main cluster again
+  amazon.aws.aurora_dsql_cluster:
+    name: "{{ cluster_name_main }}"
+    deletion_protection_enabled: true
+    tags: "{{ cluster_tags }}"
+  register: result
+
+- name: Assert that rerunning the create changed nothing
+  ansible.builtin.assert:
+    that:
+      - result is not changed
+      - result.msg == "No changes needed for cluster " ~ main_identifier ~ "."
+      - result.cluster.identifier == main_identifier
+
+- name: Get the main cluster by name
+  amazon.aws.aurora_dsql_cluster_info:
+    name: "{{ cluster_name_main }}"
+  register: info_by_name
+
+- name: Get the main cluster by identifier
+  amazon.aws.aurora_dsql_cluster_info:
+    identifier: "{{ main_identifier }}"
+  register: info_by_identifier
+
+- name: Get every cluster in the Region
+  amazon.aws.aurora_dsql_cluster_info:
+  register: info_all
+
+- name: Assert that every lookup finds the main cluster with full details
+  vars:
+    main_from_all: "{{ info_all.clusters | selectattr('arn', 'equalto', main_arn) | list }}"
+  ansible.builtin.assert:
+    that:
+      - info_by_name is not changed
+      - info_by_name.clusters | length == 1
+      - info_by_name.clusters[0].arn == main_arn
+      - info_by_name.msg == "Found 1 cluster(s)."
+      - info_by_identifier.clusters | length == 1
+      - info_by_identifier.clusters[0].arn == main_arn
+      - main_from_all | length == 1
+      - main_from_all[0].name == cluster_name_main
+      - main_from_all[0].status in ["ACTIVE", "IDLE"]
+      - main_from_all[0].deletion_protection_enabled
+      - "'encryption_details' in main_from_all[0]"
+      - 'main_from_all[0].tags == cluster_tags | combine({"Name": cluster_name_main})'

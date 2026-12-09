@@ -1,0 +1,123 @@
+---
+# Requires botocore >= 1.44.4 for metricGroups, so it runs in its own target
+- name: Integration tests for aurora_dsql_cluster metric_groups
+  module_defaults:
+    group/aws:
+      access_key: "{{ aws_access_key }}"
+      secret_key: "{{ aws_secret_key }}"
+      session_token: "{{ security_token | default(omit) }}"
+      region: "{{ aws_region }}"
+  vars:
+    ansible_python_interpreter: "{{ botocore_virtualenv_interpreter }}"
+  block:
+    - name: Create a cluster with metric groups - check mode
+      amazon.aws.aurora_dsql_cluster:
+        name: "{{ cluster_name }}"
+        deletion_protection_enabled: false
+        metric_groups:
+          - STATEMENT_STATISTICS
+      check_mode: true
+      register: result
+
+    - name: Assert that check mode would have created the cluster
+      ansible.builtin.assert:
+        that:
+          - result is changed
+          - 'result.msg == "Check mode: would have created a cluster."'
+
+    - name: Create a cluster with metric groups
+      amazon.aws.aurora_dsql_cluster:
+        name: "{{ cluster_name }}"
+        deletion_protection_enabled: false
+        metric_groups:
+          - STATEMENT_STATISTICS
+      register: result
+
+    - name: Record the cluster identifier
+      ansible.builtin.set_fact:
+        cluster_identifier: "{{ result.cluster.identifier }}"
+
+    - name: Assert that the cluster has the metric group
+      ansible.builtin.assert:
+        that:
+          - result is changed
+          - result.cluster.metric_groups | length == 1
+          - result.cluster.metric_groups[0].metric_group == "STATEMENT_STATISTICS"
+
+    - name: Create a cluster with metric groups again
+      amazon.aws.aurora_dsql_cluster:
+        name: "{{ cluster_name }}"
+        deletion_protection_enabled: false
+        metric_groups:
+          - STATEMENT_STATISTICS
+      register: result
+
+    - name: Assert that rerunning the create changed nothing
+      ansible.builtin.assert:
+        that:
+          - result is not changed
+          - result.msg == "No changes needed for cluster " ~ cluster_identifier ~ "."
+
+    - name: Disable every metric group - check mode
+      amazon.aws.aurora_dsql_cluster:
+        name: "{{ cluster_name }}"
+        metric_groups: []
+      check_mode: true
+      register: result
+
+    - name: Assert that check mode would have disabled the metric groups
+      ansible.builtin.assert:
+        that:
+          - result is changed
+          - 'result.msg == "Check mode: would have updated cluster " ~ cluster_identifier ~ "."'
+          - result.cluster.metric_groups | length == 1
+
+    - name: Disable every metric group
+      amazon.aws.aurora_dsql_cluster:
+        name: "{{ cluster_name }}"
+        metric_groups: []
+      register: result
+
+    - name: Get the cluster after disabling the metric groups
+      amazon.aws.aurora_dsql_cluster_info:
+        identifier: "{{ cluster_identifier }}"
+      register: info
+
+    - name: Assert that the metric groups were disabled
+      ansible.builtin.assert:
+        that:
+          - result is changed
+          - result.msg == "Updated cluster " ~ cluster_identifier ~ "."
+          - result.cluster.metric_groups | default([]) == []
+          - info.clusters[0].metric_groups | default([]) == []
+
+    - name: Disable every metric group again
+      amazon.aws.aurora_dsql_cluster:
+        name: "{{ cluster_name }}"
+        metric_groups: []
+      register: result
+
+    - name: Assert that disabling again changed nothing
+      ansible.builtin.assert:
+        that:
+          - result is not changed
+
+    - name: Delete the cluster
+      amazon.aws.aurora_dsql_cluster:
+        name: "{{ cluster_name }}"
+        state: absent
+      register: result
+
+    - name: Assert that the cluster was deleted
+      ansible.builtin.assert:
+        that:
+          - result is changed
+          - result.cluster == {}
+
+  always:
+    - name: Delete the cluster
+      amazon.aws.aurora_dsql_cluster:
+        name: "{{ cluster_name }}"
+        state: absent
+        deletion_protection_enabled: false
+      ignore_errors: true

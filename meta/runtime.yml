@@ -2,6 +2,8 @@
 requires_ansible: ">=2.18.0"
 action_groups:
   aws:
+    - aurora_dsql_cluster
+    - aurora_dsql_cluster_info
     - autoscaling_instance
     - autoscaling_instance_info
     - autoscaling_group
