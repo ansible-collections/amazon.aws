@@ -204,6 +204,22 @@ plugin_routing:
         warning_text: >-
           ec2_vpc_peer has been renamed to ec2_vpc_peering.
           Please update your tasks.
+    secretsmanager_secret:
+      tombstone:
+        removal_version: 13.0.0
+        warning_text: >-
+          The secretsmanager_secret module is not part of amazon.aws, it is
+          provided by the community.aws collection.
+          Please update your tasks to use community.aws.secretsmanager_secret.
+          The amazon.aws.secretsmanager_secret lookup plugin is unaffected.
+    aws_secret:
+      tombstone:
+        removal_version: 13.0.0
+        warning_text: >-
+          The aws_secret module is not part of amazon.aws, it is
+          provided by the community.aws collection as secretsmanager_secret.
+          Please update your tasks to use community.aws.secretsmanager_secret.
+          The amazon.aws.aws_secret lookup plugin alias is unaffected.
   lookup:
     aws_ssm:
       # Deprecation for this alias should not *start* prior to 2024-09-01
