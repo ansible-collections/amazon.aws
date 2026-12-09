@@ -107,6 +107,19 @@ Bugfixes
 - route53_zone - Remove the default value for ``dnssec`` parameter to avoid idempotency issues (https://github.com/ansible-collections/amazon.aws/pull/2553).
 - secretsmanager_secret - fixed bug where falsy values (0, empty string, False) were incorrectly filtered when on_missing/on_denied was set to skip or warn. Now only None values are filtered. (https://github.com/ansible-collections/amazon.aws/pull/2914)
 
+v11.5.2
+=======
+
+Release Summary
+---------------
+
+This patch release includes a bugfix for the ``ec2_snapshot`` module to improve idempotency when managing volume creation permissions.
+
+Bugfixes
+--------
+
+- ec2_snapshot - fix idempotency when ``modify_create_vol_permission=true`` and ``purge_create_vol_permission=false``, the module no longer reports a change when the requested ``user_ids`` or ``group_names`` are already a subset of the existing ``createVolumePermission`` entries (https://github.com/ansible-collections/amazon.aws/pull/3184).
+
 v11.5.1
 =======
 
