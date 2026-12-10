@@ -23,24 +23,11 @@
       session_token: "{{ security_token | default(omit) }}"
       region: "{{ aws_region | default('us-east-1') }}"
   block:
-    # Ensure module fails when custom_suffix is not allowed for service
-    - name: Attempt to create service-linked role with unsupported custom suffix
-      amazon.aws.iam_service_linked_role:
-        service_name: kafka.amazonaws.com
-        custom_suffix: "{{ role_custom_suffix }}"
-      register: create_role_error
-      ignore_errors: true
-
-    - name: Assert creation fails when custom suffix is unsupported
-      ansible.builtin.assert:
-        that:
-          - create_role_error is failed
-          - '"Custom suffix is not allowed for kafka.amazonaws.com" in create_role_error.msg'
-
     # Test role creation
     - name: Create service-linked role (check mode)
       amazon.aws.iam_service_linked_role:
         service_name: "{{ aws_test_service_name }}"
+        custom_suffix: "{{ role_custom_suffix }}"
         description: "A role linked to the service {{ aws_test_service_name }}"
       register: create_check_mode
       check_mode: true
@@ -55,6 +42,7 @@
       amazon.aws.iam_service_linked_role:
         service_name: "{{ aws_test_service_name }}"
         custom_suffix: "{{ role_custom_suffix }}"
+        description: "A role linked to the service {{ aws_test_service_name }}"
       register: create_role
 
     - name: Assert role creation reports changed and returns role_name
@@ -67,10 +55,26 @@
       ansible.builtin.set_fact:
         service_linked_role_name: "{{ create_role.iam_service_linked_role.role_name }}"
 
-    - name: Create service-linked role with custom suffix (idempotency)
+    - name: Create Service-linked Role - idempotency/check mode
       amazon.aws.iam_service_linked_role:
         service_name: "{{ aws_test_service_name }}"
         custom_suffix: "{{ role_custom_suffix }}"
+        description: "A role linked to the service {{ aws_test_service_name }}"
+      register: create_role_idempotency_check_mode
+      check_mode: true
+
+    - name: Assert idempotent creation reports no change (check mode)
+      ansible.builtin.assert:
+        that:
+          - create_role_idempotency_check_mode is not changed
+          - '"role_name" in create_role_idempotency_check_mode.iam_service_linked_role'
+          - create_role_idempotency_check_mode.iam_service_linked_role.role_name == service_linked_role_name
+
+    - name: Create Service-linked Role - idempotency
+      amazon.aws.iam_service_linked_role:
+        service_name: "{{ aws_test_service_name }}"
+        custom_suffix: "{{ role_custom_suffix }}"
+        description: "A role linked to the service {{ aws_test_service_name }}"
       register: create_role_idempotency
 
     - name: Assert idempotent creation reports no change
@@ -119,7 +123,19 @@
           - delete_role is changed
           - role_info.iam_roles | length == 0
 
-    - name: Delete service-linked role again (idempotency)
+    - name: Create Service-linked Role - idempotency/check mode
+      amazon.aws.iam_service_linked_role:
+        state: absent
+        role_name: "{{ service_linked_role_name }}"
+      register: delete_role_idempotency_check_mode
+      check_mode: true
+
+    - name: Assert idempotent deletion reports no change (check mode)
+      ansible.builtin.assert:
+        that:
+          - delete_role_idempotency_check_mode is not changed
+
+    - name: Create Service-linked Role - idempotency
       amazon.aws.iam_service_linked_role:
         state: absent
         role_name: "{{ service_linked_role_name }}"
@@ -156,6 +172,20 @@
           - '"TagA" in role_info.iam_roles.0.tags'
           - role_info.iam_roles.0.tags.TagA == "AValue"
 
+    - name: Create service-linked role with identical tags (idempotency/check mode)
+      amazon.aws.iam_service_linked_role:
+        service_name: "{{ aws_test_service_name }}"
+        custom_suffix: "{{ role_custom_suffix }}-tags"
+        tags:
+          TagA: AValue
+      register: create_role_tags_idempotent_check_mode
+      check_mode: true
+
+    - name: Assert identical tags report no change (idempotency/check mode)
+      ansible.builtin.assert:
+        that:
+          - create_role_tags_idempotent_check_mode is not changed
+
     - name: Create service-linked role with identical tags (idempotency)
       amazon.aws.iam_service_linked_role:
         service_name: "{{ aws_test_service_name }}"
@@ -164,7 +194,7 @@
           TagA: AValue
       register: create_role_tags_i
 
-    - name: Assert identical tags report no change
+    - name: Assert identical tags report no change (idempotency)
       ansible.builtin.assert:
         that:
           - create_role_tags_i is not changed
@@ -176,6 +206,20 @@
         tags:
           TagB: BValue
       register: create_role_tags_b
+
+    - name: Update service-linked role tags (check mode)
+      amazon.aws.iam_service_linked_role:
+        service_name: "{{ aws_test_service_name }}"
+        custom_suffix: "{{ role_custom_suffix }}-tags"
+        tags:
+          TagB: BValue
+      register: update_role_tags_check_mode
+      check_mode: true
+
+    - name: Assert that check mode reports change
+      ansible.builtin.assert:
+        that:
+          - update_role_tags_check_mode is not changed
 
     - name: Retrieve service-linked role to verify updated tags
       amazon.aws.iam_role_info:

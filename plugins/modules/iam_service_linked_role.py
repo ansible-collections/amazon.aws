@@ -176,6 +176,8 @@ iam_service_linked_role:
 """
 
 import time
+from datetime import datetime
+from datetime import timezone
 from typing import Any
 
 from ansible_collections.amazon.aws.plugins.module_utils.iam import AnsibleIAMError
@@ -183,6 +185,7 @@ from ansible_collections.amazon.aws.plugins.module_utils.iam import create_servi
 from ansible_collections.amazon.aws.plugins.module_utils.iam import delete_service_linked_role
 from ansible_collections.amazon.aws.plugins.module_utils.iam import get_iam_role
 from ansible_collections.amazon.aws.plugins.module_utils.iam import get_service_linked_role_deletion_status
+from ansible_collections.amazon.aws.plugins.module_utils.iam import list_iam_roles
 from ansible_collections.amazon.aws.plugins.module_utils.iam import normalize_iam_role
 from ansible_collections.amazon.aws.plugins.module_utils.iam import update_role_tags
 from ansible_collections.amazon.aws.plugins.module_utils.iam import wait_iam_exists
@@ -191,43 +194,81 @@ from ansible_collections.amazon.aws.plugins.module_utils.retries import AWSRetry
 
 
 def create_or_update_role(module: AnsibleAWSModule, client: Any) -> None:
-    if module.check_mode:
+    changed = False
+    service_name = module.params.get("service_name")
+    description = module.params.get("description")
+    custom_suffix = module.params.get("custom_suffix")
+    purge_tags = module.params.get("purge_tags")
+    tags = module.params.get("tags")
+
+    # check existing role
+    iam_roles = list_iam_roles(client, path=f"/aws-service-role/{service_name}/")
+
+    def _matches_role_name(role, custom_suffix):
+        role_name = role.get("RoleName", "")
+        if custom_suffix:
+            return role_name.endswith(f"_{custom_suffix}")
+        return "_" not in role_name
+
+    existing = next(
+        (role for role in iam_roles if _matches_role_name(role, custom_suffix)),
+        None,
+    )
+
+    # AWS IAM's ListRoles API (client.list_roles(PathPrefix=...)) never returns Tags in its response payload—even
+    # when tags exist on the roles. AWS only populates the Tags field on single-resource read calls
+    # (GetRole / client.get_role(RoleName=...)) or via ListRoleTags (client.list_role_tags(RoleName=...)).
+    if existing:
+        existing = get_iam_role(client, existing["RoleName"])
+
+    if module.check_mode and not existing:
+        params = {}
+        if module._diff:
+            params["diff"] = {
+                "after": {},
+                "before": {
+                    "arn": "arn:aws:iam::966509639900:role/aws-service-role/autoscaling.amazonaws.com/AWSServiceRoleForAutoScaling_22be5acf5224",
+                    "assume_role_policy_document": {},
+                    "create_date": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                    "max_session_duration": 0,
+                    "path": f"/aws-service-role/{service_name}/",
+                    "role_id": "000000000000000000000000",
+                    "role_last_used": {},
+                    "tags": tags,
+                },
+            }
         module.exit_json(
             changed=True,
             iam_service_linked_role={},
             msg="Would have created service-linked role if not in check mode.",
+            **params,
         )
 
-    service_name = module.params.get("service_name")
-    description = module.params.get("description")
-    custom_suffix = module.params.get("custom_suffix")
     changed = False
-
-    try:
-        role = create_service_linked_role(client, service_name, description=description, custom_suffix=custom_suffix)
+    diff = {}
+    if module._diff:
+        diff["before"] = normalize_iam_role(existing or {})
+    if not existing:
+        existing = create_service_linked_role(
+            client, service_name, description=description, custom_suffix=custom_suffix
+        )
         changed = True
-        role_name = role["RoleName"]
-    except AnsibleIAMError as e:
-        if "has been taken in this account" not in str(e):
-            raise
-        # Extract role name from existing service-linked role if creation reported it already exists
-        prefix = f"AWSServiceRoleFor{service_name.split('.')[0]}"
-        role_name = f"{prefix}_{custom_suffix}" if custom_suffix else prefix
 
-    wait = module.params.get("wait")
-    wait_timeout = module.params.get("wait_timeout")
-    wait_iam_exists(client, module.check_mode, role_name, wait, wait_timeout)
+        wait = module.params.get("wait")
+        wait_timeout = module.params.get("wait_timeout")
+        wait_iam_exists(client, module.check_mode, existing["RoleName"], wait, wait_timeout)
 
-    role = get_iam_role(client, role_name)
-    current_tags = role.get("Tags", {})
-    purge_tags = module.params.get("purge_tags")
-    tags = module.params.get("tags")
-    changed |= update_role_tags(client, module.check_mode, role_name, tags, purge_tags, current_tags)
+    current_tags = existing.get("Tags", {})
+    changed |= update_role_tags(client, module.check_mode, existing["RoleName"], tags, purge_tags, current_tags)
+    if not module.check_mode:
+        existing = get_iam_role(client, existing["RoleName"])
+    camel_role = normalize_iam_role(existing)
+    params = {}
+    if module._diff:
+        diff["after"] = camel_role
+        params["diff"] = diff
 
-    role = get_iam_role(client, role_name)
-    camel_role = normalize_iam_role(role)
-
-    module.exit_json(changed=changed, iam_service_linked_role=camel_role)
+    module.exit_json(changed=changed, iam_service_linked_role=camel_role, **params)
 
 
 def delete_role(module: AnsibleAWSModule, client: Any) -> None:
@@ -236,25 +277,39 @@ def delete_role(module: AnsibleAWSModule, client: Any) -> None:
 
     existing_role = get_iam_role(client, role_name)
     if not existing_role:
+        params = {}
+        if module._diff:
+            params["diff"] = {"before": {}, "after": {}}
         module.exit_json(
             changed=False,
             msg=f"Service-linked role {role_name} does not exist.",
+            **params,
         )
 
     if module.check_mode:
+        params = {}
+        if module._diff:
+            params["diff"] = {"before": normalize_iam_role(existing_role), "after": {}}
         module.exit_json(
             changed=True,
             msg=f"Would have deleted the service-linked role {role_name}.",
+            **params,
         )
 
     deletion_task_id = delete_service_linked_role(client, role_name)
     deletion_status = get_service_linked_role_deletion_status(client, deletion_task_id)
     if not deletion_status:
-        module.exit_json(changed=True)
+        params = {}
+        if module._diff:
+            params["diff"] = {"before": normalize_iam_role(existing_role), "after": {}}
+        module.exit_json(changed=True, **params)
 
     status = deletion_status.get("Status")
     if status == "SUCCEEDED":
-        module.exit_json(changed=True)
+        params = {}
+        if module._diff:
+            params["diff"] = {"before": normalize_iam_role(existing_role), "after": {}}
+        module.exit_json(changed=True, **params)
 
     if status == "FAILED":
         reason = deletion_status.get("Reason", {}).get("Reason", "Unknown reason")
@@ -263,9 +318,16 @@ def delete_role(module: AnsibleAWSModule, client: Any) -> None:
     if status in ("IN_PROGRESS", "NOT_STARTED"):
         wait = module.params.get("wait")
         if not wait:
+            params = {}
+            if module._diff:
+                params["diff"] = {
+                    "before": normalize_iam_role(existing_role),
+                    "after": normalize_iam_role(get_iam_role(client, role_name)),
+                }
             module.exit_json(
                 changed=True,
                 msg=f"Role deletion triggered (task ID: {deletion_task_id}), not waiting for completion.",
+                **params,
             )
 
         wait_timeout = module.params.get("wait_timeout")
@@ -274,18 +336,42 @@ def delete_role(module: AnsibleAWSModule, client: Any) -> None:
             deletion_status = get_service_linked_role_deletion_status(client, deletion_task_id)
             status = deletion_status.get("Status")
             if status == "SUCCEEDED":
-                module.exit_json(changed=True)
+                params = {}
+                if module._diff:
+                    params["diff"] = {
+                        "before": normalize_iam_role(existing_role),
+                        "after": normalize_iam_role(get_iam_role(client, role_name)),
+                    }
+                module.exit_json(changed=True, **params)
             if status == "FAILED":
                 reason = deletion_status.get("Reason", {}).get("Reason", "Unknown reason")
-                module.fail_json(msg=f"Role deletion failed: {reason}")
+                params = {}
+                if module._diff:
+                    params["diff"] = {
+                        "before": normalize_iam_role(existing_role),
+                        "after": normalize_iam_role(get_iam_role(client, role_name)),
+                    }
+                module.fail_json(msg=f"Role deletion failed: {reason}", **params)
             time.sleep(1.0)
 
         reason = deletion_status.get("Reason", {}).get("Reason", "")
+        params = {}
+        if module._diff:
+            params["diff"] = {
+                "before": normalize_iam_role(existing_role),
+                "after": normalize_iam_role(get_iam_role(client, role_name)),
+            }
         module.fail_json(
             msg=f"Timed out after {wait_timeout}s waiting for role deletion to complete. "
             f"Current status: {status}. {reason}".strip()
         )
 
+    params = {}
+    if module._diff:
+        params["diff"] = {
+            "before": normalize_iam_role(existing_role),
+            "after": normalize_iam_role(get_iam_role(client, role_name)),
+        }
     reason = deletion_status.get("Reason", {}).get("Reason", "")
     module.fail_json(msg=f"Unexpected deletion status '{status}': {reason}")
 
