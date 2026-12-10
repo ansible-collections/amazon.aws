@@ -1,3 +1,3 @@
 minor_changes:
-  - ec2_vpc_endpoint_connection - new module to accept or reject VPC endpoint connection requests to a VPC endpoint service.
-  - ec2_vpc_endpoint_connection_info - new module to list VPC endpoint connections for a VPC endpoint service.
+  - ec2_vpc_endpoint_connection - new module to accept or reject VPC endpoint connection requests to a VPC endpoint service (https://github.com/ansible-collections/amazon.aws/pull/3304).
+  - ec2_vpc_endpoint_connection_info - new module to list VPC endpoint connections for a VPC endpoint service (https://github.com/ansible-collections/amazon.aws/pull/3304).
