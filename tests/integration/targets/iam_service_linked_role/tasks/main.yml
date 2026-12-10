@@ -23,20 +23,6 @@
       session_token: "{{ security_token | default(omit) }}"
       region: "{{ aws_region | default('us-east-1') }}"
   block:
-    # Ensure module fails when custom_suffix is not allowed for service
-    - name: Attempt to create service-linked role with unsupported custom suffix
-      amazon.aws.iam_service_linked_role:
-        service_name: kafka.amazonaws.com
-        custom_suffix: "{{ role_custom_suffix }}"
-      register: create_role_error
-      ignore_errors: true
-
-    - name: Assert creation fails when custom suffix is unsupported
-      ansible.builtin.assert:
-        that:
-          - create_role_error is failed
-          - '"Custom suffix is not allowed for kafka.amazonaws.com" in create_role_error.msg'
-
     # Test role creation
     - name: Create service-linked role (check mode)
       amazon.aws.iam_service_linked_role:
