@@ -1,0 +1,314 @@
+---
+- name: ec2_vpc_endpoint_connection integration tests
+  module_defaults:
+    group/aws:
+      access_key: "{{ aws_access_key }}"
+      secret_key: "{{ aws_secret_key }}"
+      session_token: "{{ security_token | default(omit) }}"
+      region: "{{ aws_region }}"
+  block:
+    # ============================================================
+    # SETUP: provider service (NLB + endpoint service) and consumer endpoint
+    # ============================================================
+    - name: Get the current caller identity
+      amazon.aws.aws_caller_info:
+      register: caller_info
+
+    - name: Get availability zones for the region
+      amazon.aws.aws_az_info:
+      register: az_info
+
+    - name: Create a VPC
+      amazon.aws.ec2_vpc_net:
+        name: "{{ vpc_name }}"
+        cidr_block: "{{ vpc_cidr }}"
+        tags:
+          AnsibleTest: ec2_vpc_endpoint_connection
+          AnsibleRun: "{{ resource_prefix }}"
+      register: vpc
+
+    - name: Create two subnets (one per AZ) for the NLB
+      amazon.aws.ec2_vpc_subnet:
+        vpc_id: "{{ vpc.vpc.id }}"
+        cidr: "{{ item.cidr }}"
+        az: "{{ item.az }}"
+        tags:
+          AnsibleTest: ec2_vpc_endpoint_connection
+          AnsibleRun: "{{ resource_prefix }}"
+      loop:
+        - cidr: "{{ subnet_cidr_1 }}"
+          az: "{{ az_info.availability_zones[0].zone_name }}"
+        - cidr: "{{ subnet_cidr_2 }}"
+          az: "{{ az_info.availability_zones[1].zone_name }}"
+      register: subnets
+
+    - name: Create a Network Load Balancer (the service backend)
+      community.aws.elb_network_lb:
+        name: "{{ nlb_name }}"
+        subnets: "{{ subnets.results | map(attribute='subnet.id') | list }}"
+        scheme: internal
+        state: present
+        wait: true
+        tags:
+          AnsibleTest: ec2_vpc_endpoint_connection
+          AnsibleRun: "{{ resource_prefix }}"
+      register: nlb
+
+    - name: Create the VPC endpoint service configuration (acceptance required)
+      ansible.builtin.command:
+        argv:
+          - aws
+          - ec2
+          - create-vpc-endpoint-service-configuration
+          - --network-load-balancer-arns
+          - "{{ nlb.load_balancer_arn }}"
+          - --acceptance-required
+          - --output
+          - json
+      environment: "{{ aws_cli_env }}"
+      register: service_config_raw
+      changed_when: true
+
+    - name: Record the service id and name
+      ansible.builtin.set_fact:
+        endpoint_service_id: "{{ (service_config_raw.stdout | from_json).ServiceConfiguration.ServiceId }}"
+        endpoint_service_name: "{{ (service_config_raw.stdout | from_json).ServiceConfiguration.ServiceName }}"
+
+    - name: Allow this account to create endpoints to the service
+      ansible.builtin.command:
+        argv:
+          - aws
+          - ec2
+          - modify-vpc-endpoint-service-permissions
+          - --service-id
+          - "{{ endpoint_service_id }}"
+          - --add-allowed-principals
+          - "arn:aws:iam::{{ caller_info.account }}:root"
+      environment: "{{ aws_cli_env }}"
+      changed_when: true
+
+    - name: Create a consumer interface endpoint (creates a pending connection)
+      amazon.aws.ec2_vpc_endpoint:
+        state: present
+        vpc_id: "{{ vpc.vpc.id }}"
+        service: "{{ endpoint_service_name }}"
+        vpc_endpoint_type: Interface
+        vpc_endpoint_subnets: "{{ subnets.results | map(attribute='subnet.id') | list }}"
+        wait: false
+        tags:
+          AnsibleTest: ec2_vpc_endpoint_connection
+          AnsibleRun: "{{ resource_prefix }}"
+      register: consumer_endpoint
+
+    # ============================================================
+    # TEST: list pending connection
+    # ============================================================
+    - name: Wait for the connection request to appear as pendingAcceptance
+      amazon.aws.ec2_vpc_endpoint_connection_info:
+        service_id: "{{ endpoint_service_id }}"
+        filters:
+          vpc-endpoint-state:
+            - pendingAcceptance
+      register: pending
+      retries: 30
+      delay: 15
+      until:
+        - pending.vpc_endpoint_connections | length > 0
+        - consumer_endpoint.result.vpc_endpoint_id in (pending.vpc_endpoint_connections | map(attribute='vpc_endpoint_id') | list)
+
+    - name: Assert the consumer connection is listed as pending
+      ansible.builtin.assert:
+        that:
+          - matching | length == 1
+          - matching[0].vpc_endpoint_state | lower == 'pendingacceptance'
+      vars:
+        matching: "{{ pending.vpc_endpoint_connections | selectattr('vpc_endpoint_id', 'equalto', consumer_endpoint.result.vpc_endpoint_id) | list }}"
+
+    # ============================================================
+    # TEST: accept (check mode -> accept -> idempotency)
+    # ============================================================
+    - name: Accept the connection in check mode
+      amazon.aws.ec2_vpc_endpoint_connection:
+        service_id: "{{ endpoint_service_id }}"
+        vpc_endpoint_ids:
+          - "{{ consumer_endpoint.result.vpc_endpoint_id }}"
+        state: accepted
+      check_mode: true
+      register: accept_check
+
+    - name: Assert check mode reports a change but does not act
+      ansible.builtin.assert:
+        that:
+          - accept_check is changed
+
+    - name: Confirm the connection is still pending after check mode
+      amazon.aws.ec2_vpc_endpoint_connection_info:
+        service_id: "{{ endpoint_service_id }}"
+      register: after_check
+
+    - name: Assert the connection was not actually accepted in check mode
+      ansible.builtin.assert:
+        that:
+          - (after_check.vpc_endpoint_connections | selectattr('vpc_endpoint_id', 'equalto', consumer_endpoint.result.vpc_endpoint_id) | list)[0].vpc_endpoint_state | lower == 'pendingacceptance'
+
+    - name: Accept the connection
+      amazon.aws.ec2_vpc_endpoint_connection:
+        service_id: "{{ endpoint_service_id }}"
+        vpc_endpoint_ids:
+          - "{{ consumer_endpoint.result.vpc_endpoint_id }}"
+        state: accepted
+      register: accept
+
+    - name: Assert the accept was reported as changed
+      ansible.builtin.assert:
+        that:
+          - accept is changed
+          - accept.vpc_endpoint_connections | length == 1
+          - accept.vpc_endpoint_connections[0].vpc_endpoint_state | lower in ['available', 'pending']
+
+    - name: Accept the connection again (idempotency)
+      amazon.aws.ec2_vpc_endpoint_connection:
+        service_id: "{{ endpoint_service_id }}"
+        vpc_endpoint_ids:
+          - "{{ consumer_endpoint.result.vpc_endpoint_id }}"
+        state: accepted
+      register: accept_idem
+
+    - name: Assert the second accept is idempotent
+      ansible.builtin.assert:
+        that:
+          - accept_idem is not changed
+
+    # ============================================================
+    # TEST: reject an available connection (check mode -> reject -> idempotency)
+    # ============================================================
+    - name: Reject the available connection in check mode
+      amazon.aws.ec2_vpc_endpoint_connection:
+        service_id: "{{ endpoint_service_id }}"
+        vpc_endpoint_ids:
+          - "{{ consumer_endpoint.result.vpc_endpoint_id }}"
+        state: rejected
+      check_mode: true
+      register: reject_check
+
+    - name: Assert reject check mode reports a change but does not act
+      ansible.builtin.assert:
+        that:
+          - reject_check is changed
+
+    - name: Confirm the connection is still available after reject check mode
+      amazon.aws.ec2_vpc_endpoint_connection_info:
+        service_id: "{{ endpoint_service_id }}"
+        filters:
+          vpc-endpoint-id:
+            - "{{ consumer_endpoint.result.vpc_endpoint_id }}"
+      register: after_reject_check
+
+    - name: Assert the connection was not actually rejected in check mode
+      ansible.builtin.assert:
+        that:
+          - (after_reject_check.vpc_endpoint_connections | selectattr('vpc_endpoint_id', 'equalto', consumer_endpoint.result.vpc_endpoint_id) | list)[0].vpc_endpoint_state | lower in ['available', 'pending']
+
+    - name: Reject the available connection
+      amazon.aws.ec2_vpc_endpoint_connection:
+        service_id: "{{ endpoint_service_id }}"
+        vpc_endpoint_ids:
+          - "{{ consumer_endpoint.result.vpc_endpoint_id }}"
+        state: rejected
+      register: reject
+
+    - name: Assert the reject was reported as changed
+      ansible.builtin.assert:
+        that:
+          - reject is changed
+          - reject.vpc_endpoint_connections | length == 1
+          - reject.vpc_endpoint_connections[0].vpc_endpoint_state | lower == 'rejected'
+
+    - name: Reject the connection again (idempotency)
+      amazon.aws.ec2_vpc_endpoint_connection:
+        service_id: "{{ endpoint_service_id }}"
+        vpc_endpoint_ids:
+          - "{{ consumer_endpoint.result.vpc_endpoint_id }}"
+        state: rejected
+      register: reject_idem
+
+    - name: Assert the second reject is idempotent
+      ansible.builtin.assert:
+        that:
+          - reject_idem is not changed
+
+  always:
+    # ============================================================
+    # TEARDOWN
+    # ============================================================
+    - name: Delete the consumer endpoint
+      amazon.aws.ec2_vpc_endpoint:
+        state: absent
+        vpc_endpoint_id: "{{ consumer_endpoint.result.vpc_endpoint_id }}"
+      ignore_errors: true  # noqa: ignore-errors
+      when:
+        - consumer_endpoint is defined
+        - consumer_endpoint.result is defined
+
+    - name: Wait for the endpoint connection to drain before deleting the service
+      amazon.aws.ec2_vpc_endpoint_connection_info:
+        service_id: "{{ endpoint_service_id }}"
+        filters:
+          vpc-endpoint-id:
+            - "{{ consumer_endpoint.result.vpc_endpoint_id }}"
+      register: drained
+      retries: 30
+      delay: 10
+      until: drained.vpc_endpoint_connections | length == 0
+      ignore_errors: true  # noqa: ignore-errors
+      when:
+        - endpoint_service_id is defined
+        - consumer_endpoint is defined
+        - consumer_endpoint.result is defined
+
+    - name: Delete the VPC endpoint service configuration
+      ansible.builtin.command:
+        argv:
+          - aws
+          - ec2
+          - delete-vpc-endpoint-service-configurations
+          - --service-ids
+          - "{{ endpoint_service_id }}"
+      environment: "{{ aws_cli_env }}"
+      changed_when: true
+      ignore_errors: true  # noqa: ignore-errors
+      when: endpoint_service_id is defined
+
+    - name: Delete the Network Load Balancer
+      community.aws.elb_network_lb:
+        name: "{{ nlb_name }}"
+        state: absent
+        wait: true
+      ignore_errors: true  # noqa: ignore-errors
+
+    - name: Delete the subnets
+      amazon.aws.ec2_vpc_subnet:
+        state: absent
+        vpc_id: "{{ vpc.vpc.id }}"
+        cidr: "{{ item }}"
+      loop:
+        - "{{ subnet_cidr_1 }}"
+        - "{{ subnet_cidr_2 }}"
+      ignore_errors: true  # noqa: ignore-errors
+      when:
+        - vpc is defined
+        - vpc.vpc is defined
+
+    - name: Delete the VPC
+      amazon.aws.ec2_vpc_net:
+        state: absent
+        name: "{{ vpc_name }}"
+        cidr_block: "{{ vpc_cidr }}"
+      register: vpc_delete
+      until: vpc_delete is succeeded
+      retries: 10
+      delay: 5
+      ignore_errors: true  # noqa: ignore-errors
+      when:
+        - vpc is defined
+        - vpc.vpc is defined

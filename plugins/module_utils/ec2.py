@@ -612,6 +612,67 @@ def describe_vpc_endpoint_services(
     return results
 
 
+# EC2 VPC Endpoint Connections (provider side)
+class EC2VpcEndpointConnectionsErrorHandler(AWSErrorHandler):
+    _CUSTOM_EXCEPTION = AnsibleEC2Error
+
+    @classmethod
+    def _is_missing(cls):
+        return is_boto3_error_code(["InvalidVpcEndpointService.NotFound", "InvalidServiceId.NotFound"])
+
+
+@EC2VpcEndpointConnectionsErrorHandler.list_error_handler("describe vpc endpoint connections", [])
+@AWSRetry.jittered_backoff()
+def describe_vpc_endpoint_connections(
+    client, **params: Dict[str, Union[List[str], int, List[Dict[str, Union[str, List[str]]]]]]
+) -> List[Dict[str, Any]]:
+    """
+    Wrap call to the AWS API describe_vpc_endpoint_connections (used by a service provider to
+    describe the VPC endpoint connections to its VPC endpoint services).
+        Parameters:
+            client: The boto3 client.
+            params: Optional keyword arguments passed to the API (e.g. Filters).
+        Returns:
+            A list of VPC endpoint connections.
+    """
+    paginator = client.get_paginator("describe_vpc_endpoint_connections")
+    return paginator.paginate(**params).build_full_result()["VpcEndpointConnections"]
+
+
+@EC2VpcEndpointConnectionsErrorHandler.common_error_handler("accept vpc endpoint connections")
+@AWSRetry.jittered_backoff()
+def accept_vpc_endpoint_connections(
+    client, **params: Dict[str, Union[str, List[str]]]
+) -> List[Dict[str, Union[str, Dict[str, str]]]]:
+    """
+    Wrap call to the AWS API accept_vpc_endpoint_connections (accept one or more interface VPC
+    endpoint connection requests to a VPC endpoint service).
+        Parameters:
+            client: The boto3 client.
+            params: Keyword arguments passed to the API (ServiceId and VpcEndpointIds).
+        Returns:
+            A list of the endpoints that could not be accepted (empty on full success).
+    """
+    return client.accept_vpc_endpoint_connections(**params).get("Unsuccessful", [])
+
+
+@EC2VpcEndpointConnectionsErrorHandler.common_error_handler("reject vpc endpoint connections")
+@AWSRetry.jittered_backoff()
+def reject_vpc_endpoint_connections(
+    client, **params: Dict[str, Union[str, List[str]]]
+) -> List[Dict[str, Union[str, Dict[str, str]]]]:
+    """
+    Wrap call to the AWS API reject_vpc_endpoint_connections (reject one or more VPC endpoint
+    connection requests to a VPC endpoint service).
+        Parameters:
+            client: The boto3 client.
+            params: Keyword arguments passed to the API (ServiceId and VpcEndpointIds).
+        Returns:
+            A list of the endpoints that could not be rejected (empty on full success).
+    """
+    return client.reject_vpc_endpoint_connections(**params).get("Unsuccessful", [])
+
+
 # EC2 VPC DHCP Option
 class EC2VpcDhcpOptionErrorHandler(AWSErrorHandler):
     _CUSTOM_EXCEPTION = AnsibleEC2Error
