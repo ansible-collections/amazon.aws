@@ -4665,3 +4665,34 @@ releases:
     - 2405-acm-missing-domain-name.yml
     - ec2_vpc_nat_gateway-regional-mode.yml
     release_date: '2026-11-04'
+  12.2.0:
+    changes:
+      bugfixes:
+      - ec2_snapshot - fix idempotency when ``modify_create_vol_permission=true``
+        and ``purge_create_vol_permission=false``, the module no longer reports a
+        change when the requested ``user_ids`` or ``group_names`` are already a subset
+        of the existing ``createVolumePermission`` entries (https://github.com/ansible-collections/amazon.aws/pull/3184).
+      - elb_application_lb - guard the internal ELBv2 tag helpers against being invoked
+        with no tags to change, avoiding a redundant ``add_tags``/``remove_tags``
+        API call that AWS rejects for an empty tag set (https://github.com/ansible-collections/amazon.aws/pull/3278).
+      minor_changes:
+      - elb_application_lb - document declarative tag management (add, update, and
+        remove-by-omission via ``tags``/``purge_tags``) with new examples (https://github.com/ansible-collections/amazon.aws/pull/3278).
+      - tests - consolidate dependency files into a ``meta/ee-*`` runtime layout and
+        a ``tests/`` test-only layout with compiled lockfiles, per the Unified Testing
+        Strategy dependency design (https://github.com/ansible-collections/amazon.aws/pull/3194).
+      - tests - migrate local unit and sanity tox environments to tox-ansible; keep
+        unit-constraints for oldest SDK pins (https://github.com/ansible-collections/amazon.aws/pull/3149).
+      release_summary: This minor release includes bugfixes for the ``ec2_snapshot``
+        and ``elb_application_lb`` modules, documentation for declarative ALB tag
+        management, and testing updates for the Unified Testing Strategy (tox-ansible
+        migration and dependency consolidation).
+    fragments:
+    - 12.2.0.yml
+    - 3256-tox-ansible-matrix-backport.yml
+    - dependency-consolidation.yml
+    - ec2_snapshot-create_vol_permission-idempotency.yml
+    - elb_application_lb-tag-management.yml
+    - re-enable-nat-gateway-test.yml
+    - tox-ansible-unit-sanity.yml
+    release_date: '2026-12-09'
