@@ -294,6 +294,12 @@
       loop:
         - "{{ subnet_cidr_1 }}"
         - "{{ subnet_cidr_2 }}"
+      register: subnet_delete
+      # NLB deletion can leave network interfaces attached for a short while, which
+      # blocks subnet deletion with a DependencyViolation; retry until they drain.
+      until: subnet_delete is succeeded
+      retries: 20
+      delay: 15
       ignore_errors: true  # noqa: ignore-errors
       when:
         - vpc is defined
@@ -307,7 +313,7 @@
       register: vpc_delete
       until: vpc_delete is succeeded
       retries: 10
-      delay: 5
+      delay: 15
       ignore_errors: true  # noqa: ignore-errors
       when:
         - vpc is defined
