@@ -148,9 +148,7 @@ _STATE_ACTION = {
 }
 
 
-def get_connections_by_endpoint(
-    client, service_id: str, vpc_endpoint_ids: List[str]
-) -> Dict[str, Dict[str, Any]]:
+def get_connections_by_endpoint(client, service_id: str, vpc_endpoint_ids: List[str]) -> Dict[str, Dict[str, Any]]:
     params = {
         "Filters": [
             {"Name": "service-id", "Values": [service_id]},
@@ -165,9 +163,7 @@ def _normalize_state(connection: Dict[str, Any]) -> str:
     return str(connection.get("VpcEndpointState", "")).lower()
 
 
-def determine_actionable_endpoints(
-    module: AnsibleAWSModule, connections: Dict[str, Dict[str, Any]]
-) -> List[str]:
+def determine_actionable_endpoints(module: AnsibleAWSModule, connections: Dict[str, Dict[str, Any]]) -> List[str]:
     state = module.params["state"]
     requested = module.params["vpc_endpoint_ids"]
     action = _STATE_ACTION[state]
@@ -195,20 +191,14 @@ def determine_actionable_endpoints(
 
     if missing:
         module.fail_json(
-            msg=(
-                f"No connection found for VPC endpoint(s) {', '.join(missing)} "
-                "on the given service."
-            ),
+            msg=(f"No connection found for VPC endpoint(s) {', '.join(missing)} on the given service."),
             changed=False,
             vpc_endpoint_connections=[],
         )
     if invalid:
         details = ", ".join(f"{endpoint_id} ({current})" for endpoint_id, current in invalid)
         module.fail_json(
-            msg=(
-                f"VPC endpoint connection(s) cannot be {action}ed in their current state: "
-                f"{details}."
-            ),
+            msg=(f"VPC endpoint connection(s) cannot be {action}ed in their current state: {details}."),
             changed=False,
         )
     return actionable
