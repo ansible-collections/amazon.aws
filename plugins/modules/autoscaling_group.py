@@ -268,6 +268,15 @@ options:
       - Defaults to V(false) when creating a new AutoScaling Group.
     type: bool
     version_added: 11.1.0
+  capacity_rebalance:
+    description:
+      - If V(true), the AutoScaling Group will have capacity rebalancing enabled.
+      - Defaults to V(false) when creating a new AutoScaling Group.
+      - When enabled, the group attempts to replace a Spot Instance as soon as AWS signals that the instance is likely to be
+        reclaimed, before AWS actually takes it back.
+      - 'See also U(https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-capacity-rebalancing.html)'
+    type: bool
+    version_added: 13.0.0
   tags:
     description:
       - A list of tags to add to the Auto Scale Group.
@@ -512,6 +521,12 @@ availability_zone_distribution:
             type: str
             returned: always
             sample: "balanced-best-effort"
+capacity_rebalance:
+    description: Whether the capacity rebalance feature is enabled or disabled.
+    returned: success
+    type: bool
+    version_added: 13.0.0
+    sample: false
 capacity_reservation_specification:
     description: Capacity reservation preference for instances
     returned: success
@@ -1613,6 +1628,7 @@ def build_base_asg_params(
     default_cooldown: int,
     termination_policies: list[str],
     protected_from_scale_in: bool,
+    capacity_rebalance: bool | None = None,
     vpc_zone_identifier: str | None = None,
     availability_zones: list[str] | None = None,
     max_instance_lifetime: int | None = None,
@@ -1630,6 +1646,7 @@ def build_base_asg_params(
         default_cooldown: Default cooldown period in seconds
         termination_policies: List of termination policies
         protected_from_scale_in: Whether instances are protected from scale-in
+        capacity_rebalance: Whether capacity rebalance is enabled for the ASG
         vpc_zone_identifier: Comma-separated subnet IDs (optional)
         availability_zones: List of availability zones (optional)
         max_instance_lifetime: Maximum instance lifetime in seconds (optional)
@@ -1649,6 +1666,8 @@ def build_base_asg_params(
         "NewInstancesProtectedFromScaleIn": protected_from_scale_in,
     }
 
+    if capacity_rebalance is not None:
+        params["CapacityRebalance"] = capacity_rebalance
     if vpc_zone_identifier:
         params["VPCZoneIdentifier"] = vpc_zone_identifier
     if availability_zones:
@@ -1712,6 +1731,7 @@ def _create_new_asg(connection: Any, group_name: str, ec2_connection: Any) -> tu
     vpc_zone_identifier = module.params.get("vpc_zone_identifier")
     set_tags = module.params.get("tags")
     protected_from_scale_in = module.params.get("protected_from_scale_in")
+    capacity_rebalance = module.params.get("capacity_rebalance")
     health_check_period = module.params.get("health_check_period")
     health_check_type = module.params.get("health_check_type")
     default_cooldown = module.params.get("default_cooldown")
@@ -1739,6 +1759,7 @@ def _create_new_asg(connection: Any, group_name: str, ec2_connection: Any) -> tu
 
     desired_capacity = _default_if_none(desired_capacity, min_size)
     protected_from_scale_in = _default_if_none(protected_from_scale_in, False)
+    capacity_rebalance = _default_if_none(capacity_rebalance, False)
 
     asg_tags = build_asg_tags(set_tags, group_name)
 
@@ -1752,6 +1773,7 @@ def _create_new_asg(connection: Any, group_name: str, ec2_connection: Any) -> tu
         default_cooldown=default_cooldown,
         termination_policies=termination_policies,
         protected_from_scale_in=protected_from_scale_in,
+        capacity_rebalance=capacity_rebalance,
         vpc_zone_identifier=vpc_zone_identifier,
         availability_zones=availability_zones,
         max_instance_lifetime=max_instance_lifetime,
@@ -1824,6 +1846,7 @@ def _update_existing_asg(
     set_tags = module.params.get("tags")
     purge_tags = module.params.get("purge_tags")
     protected_from_scale_in = module.params.get("protected_from_scale_in")
+    capacity_rebalance = module.params.get("capacity_rebalance")
     health_check_period = module.params.get("health_check_period")
     health_check_type = module.params.get("health_check_type")
     default_cooldown = module.params.get("default_cooldown")
@@ -1861,6 +1884,7 @@ def _update_existing_asg(
     max_size = _default_if_none(max_size, as_group["MaxSize"])
     desired_capacity = _default_if_none(desired_capacity, as_group["DesiredCapacity"])
     protected_from_scale_in = _default_if_none(protected_from_scale_in, as_group["NewInstancesProtectedFromScaleIn"])
+    capacity_rebalance = _default_if_none(capacity_rebalance, as_group.get("CapacityRebalance", None))
 
     ag = build_base_asg_params(
         group_name=group_name,
@@ -1872,6 +1896,7 @@ def _update_existing_asg(
         default_cooldown=default_cooldown,
         termination_policies=termination_policies,
         protected_from_scale_in=protected_from_scale_in,
+        capacity_rebalance=capacity_rebalance,
         vpc_zone_identifier=vpc_zone_identifier,
         availability_zones=availability_zones,
         max_instance_lifetime=max_instance_lifetime,
@@ -2609,6 +2634,7 @@ def main() -> None:
         ),
         placement_group=dict(type="str"),
         protected_from_scale_in=dict(type="bool", default=None),
+        capacity_rebalance=dict(type="bool"),
         desired_capacity=dict(type="int"),
         vpc_zone_identifier=dict(type="list", elements="str"),
         replace_batch_size=dict(

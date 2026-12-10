@@ -1,0 +1,5 @@
+---
+minor_changes:
+  - autoscaling_group - add ``capacity_rebalance`` option to enable or disable Capacity Rebalancing,
+    which proactively replaces Spot Instances at an elevated risk of interruption
+    (fixes https://github.com/ansible-collections/amazon.aws/issues/1711)

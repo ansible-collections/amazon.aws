@@ -217,6 +217,7 @@ class TestTransformAutoscalingGroup:
             "Tags": [{"Key": "Name", "Value": "production-asg"}],
             "TerminationPolicies": ["Default"],
             "NewInstancesProtectedFromScaleIn": False,
+            "CapacityRebalance": True,
         }
 
         result = transformations.transform_autoscaling_group(asg)
@@ -229,6 +230,7 @@ class TestTransformAutoscalingGroup:
         assert result["health_check_grace_period"] == 300
         assert result["vpc_zone_identifier"] == "subnet-123,subnet-456"
         assert result["new_instances_protected_from_scale_in"] is False
+        assert result["capacity_rebalance"] is True
 
         # Check computed fields
         assert result["instances"] == ["i-123"]
