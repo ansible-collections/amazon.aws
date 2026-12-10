@@ -115,7 +115,6 @@ results:
             description: Whether the capacity rebalance feature is enabled or disabled.
             returned: success
             type: bool
-            version_added: 13.0.0
             sample: false
         capacity_reservation_specification:
             description: Capacity reservation preference for instances
