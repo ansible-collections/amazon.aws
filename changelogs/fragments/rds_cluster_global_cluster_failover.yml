@@ -1,2 +1,2 @@
 minor_changes:
-  - rds_cluster - add actions to perform planned switchovers and managed failovers for Aurora global databases.
+  - rds_cluster - Add actions for planned Aurora global database switchovers and managed failovers. (https://github.com/ansible-collections/amazon.aws/pull/3300).
