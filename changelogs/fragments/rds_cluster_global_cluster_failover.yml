@@ -1,0 +1,2 @@
+minor_changes:
+  - rds_cluster - add actions to perform planned switchovers and managed failovers for Aurora global databases.

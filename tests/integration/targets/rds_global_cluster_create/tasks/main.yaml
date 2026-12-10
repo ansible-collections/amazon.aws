@@ -72,7 +72,90 @@
           - global_cluster_info.global_clusters[0].global_cluster_members[1].db_cluster_arn == secondary_cluster_info_result.clusters[0].db_cluster_arn
           - global_cluster_info.global_clusters[0].engine == engine
 
+    - name: Switch over the global database to the secondary cluster
+      amazon.aws.rds_cluster:
+        db_cluster_identifier: "{{ secondary_cluster_id }}"
+        global_cluster_identifier: "{{ global_cluster_id }}"
+        switchover: true
+        region: eu-north-1
+      register: secondary_switchover
+
+    - name: Confirm the switchover request changed the global database
+      ansible.builtin.assert:
+        that:
+          - secondary_switchover.changed
+
+    - name: Wait for the secondary cluster to become the global writer
+      amazon.aws.rds_global_cluster_info:
+        global_cluster_identifier: "{{ global_cluster_id }}"
+        region: "{{ aws_region }}"
+      register: switched_global_cluster
+      until: >-
+        switched_global_cluster.global_clusters[0].global_cluster_members
+        | selectattr('db_cluster_arn', 'equalto', secondary_cluster_info_result.clusters[0].db_cluster_arn)
+        | selectattr('is_writer', 'equalto', true)
+        | list | length == 1
+      retries: 30
+      delay: 30
+
+    - name: Re-run the same switchover request after promotion
+      amazon.aws.rds_cluster:
+        db_cluster_identifier: "{{ secondary_cluster_id }}"
+        global_cluster_identifier: "{{ global_cluster_id }}"
+        switchover: true
+        region: eu-north-1
+      register: repeated_secondary_switchover
+
+    - name: Confirm the repeated switchover is idempotent
+      ansible.builtin.assert:
+        that:
+          - not repeated_secondary_switchover.changed
+
+    - name: Switch the global database back to the original primary for cleanup
+      amazon.aws.rds_cluster:
+        db_cluster_identifier: "{{ primary_cluster_id }}"
+        global_cluster_identifier: "{{ global_cluster_id }}"
+        switchover: true
+        region: "{{ aws_region }}"
+
+    - name: Wait for the original primary cluster to become the global writer
+      amazon.aws.rds_global_cluster_info:
+        global_cluster_identifier: "{{ global_cluster_id }}"
+        region: "{{ aws_region }}"
+      register: restored_global_cluster
+      until: >-
+        restored_global_cluster.global_clusters[0].global_cluster_members
+        | selectattr('db_cluster_arn', 'equalto', primary_cluster_info_result.clusters[0].db_cluster_arn)
+        | selectattr('is_writer', 'equalto', true)
+        | list | length == 1
+      retries: 30
+      delay: 30
+
   always:
+    - name: Restore the original primary before cleaning up the global cluster
+      amazon.aws.rds_cluster:
+        db_cluster_identifier: "{{ primary_cluster_id }}"
+        global_cluster_identifier: "{{ global_cluster_id }}"
+        switchover: true
+        region: "{{ aws_region }}"
+      when: primary_cluster_info_result is defined
+      ignore_errors: true
+
+    - name: Wait for the original primary before cleaning up the global cluster
+      amazon.aws.rds_global_cluster_info:
+        global_cluster_identifier: "{{ global_cluster_id }}"
+        region: "{{ aws_region }}"
+      register: cleanup_global_cluster
+      until: >-
+        cleanup_global_cluster.global_clusters[0].global_cluster_members
+        | selectattr('db_cluster_arn', 'equalto', primary_cluster_info_result.clusters[0].db_cluster_arn)
+        | selectattr('is_writer', 'equalto', true)
+        | list | length == 1
+      retries: 30
+      delay: 30
+      when: primary_cluster_info_result is defined
+      ignore_errors: true
+
     - name: Delete secondary cluster without creating a final snapshot
       amazon.aws.rds_cluster:
         cluster_id: "{{ secondary_cluster_id }}"
