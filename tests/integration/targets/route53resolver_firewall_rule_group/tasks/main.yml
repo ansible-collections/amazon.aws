@@ -1,0 +1,216 @@
+---
+- module_defaults:
+    group/aws:
+      access_key: "{{ aws_access_key }}"
+      secret_key: "{{ aws_secret_key }}"
+      session_token: "{{ security_token | default(omit) }}"
+      region: "{{ aws_region }}"
+  block:
+    - name: Create a DNS Firewall rule group - check mode
+      amazon.aws.route53resolver_firewall_rule_group:
+        name: "{{ rule_group_name }}"
+        state: present
+        tags:
+          environment: dev
+      register: create_check_mode_result
+      check_mode: true
+
+    - ansible.builtin.assert:
+        that:
+          - create_check_mode_result is changed
+          - create_check_mode_result.rule_group.name == rule_group_name
+          - create_check_mode_result.rule_group.tags.environment == "dev"
+
+    - name: Get DNS Firewall rule group info by name - should not exist yet
+      amazon.aws.route53resolver_firewall_rule_group_info:
+        name: "{{ rule_group_name }}"
+      register: info_before_create
+
+    - ansible.builtin.assert:
+        that:
+          - info_before_create.rule_groups | length == 0
+
+    - name: Create a DNS Firewall rule group
+      amazon.aws.route53resolver_firewall_rule_group:
+        name: "{{ rule_group_name }}"
+        state: present
+        tags:
+          environment: dev
+      register: create_result
+
+    - ansible.builtin.assert:
+        that:
+          - create_result is changed
+          - create_result.rule_group.name == rule_group_name
+          - create_result.rule_group.id is truthy
+          - create_result.rule_group.tags.environment == "dev"
+
+    - name: Get DNS Firewall rule group info by name
+      amazon.aws.route53resolver_firewall_rule_group_info:
+        name: "{{ rule_group_name }}"
+      register: info_result
+
+    - ansible.builtin.assert:
+        that:
+          - info_result.rule_groups | length == 1
+          - info_result.rule_groups[0].id == create_result.rule_group.id
+          - info_result.rule_groups[0].arn == create_result.rule_group.arn
+          - info_result.rule_groups[0].tags.environment == "dev"
+
+    - name: Get DNS Firewall rule group info by ID
+      amazon.aws.route53resolver_firewall_rule_group_info:
+        rule_group_id: "{{ create_result.rule_group.id }}"
+      register: info_by_id_result
+
+    - ansible.builtin.assert:
+        that:
+          - info_by_id_result.rule_groups | length == 1
+          - info_by_id_result.rule_groups[0].id == create_result.rule_group.id
+
+    - name: Get DNS Firewall rule group info filtered by tags
+      amazon.aws.route53resolver_firewall_rule_group_info:
+        tags:
+          environment: dev
+      register: info_by_tags_result
+
+    - ansible.builtin.assert:
+        that:
+          - create_result.rule_group.id in (info_by_tags_result.rule_groups | map(attribute='id') | list)
+
+    - name: Create the DNS Firewall rule group again - idempotency check
+      amazon.aws.route53resolver_firewall_rule_group:
+        name: "{{ rule_group_name }}"
+        state: present
+        tags:
+          environment: dev
+      register: create_idempotency_result
+
+    - ansible.builtin.assert:
+        that:
+          - create_idempotency_result is not changed
+          - create_idempotency_result.rule_group.id == create_result.rule_group.id
+          - create_idempotency_result.rule_group.tags.environment == "dev"
+
+    - name: Update tags without purge - check mode
+      amazon.aws.route53resolver_firewall_rule_group:
+        name: "{{ rule_group_name }}"
+        state: present
+        tags:
+          owner: ansible
+        purge_tags: false
+      check_mode: true
+      register: update_tags_check_mode_result
+
+    - ansible.builtin.assert:
+        that:
+          - update_tags_check_mode_result is changed
+          - update_tags_check_mode_result.rule_group.tags.environment == "dev"
+          - update_tags_check_mode_result.rule_group.tags.owner == "ansible"
+
+    - name: Get DNS Firewall rule group info - verify no changes made in check mode
+      amazon.aws.route53resolver_firewall_rule_group_info:
+        rule_group_id: "{{ create_result.rule_group.id }}"
+      register: info_after_check_mode_update
+
+    - ansible.builtin.assert:
+        that:
+          - info_after_check_mode_update.rule_groups[0].tags == info_result.rule_groups[0].tags
+
+    - name: Update tags without purge
+      amazon.aws.route53resolver_firewall_rule_group:
+        name: "{{ rule_group_name }}"
+        state: present
+        tags:
+          owner: ansible
+        purge_tags: false
+      register: update_tags_result
+
+    - ansible.builtin.assert:
+        that:
+          - update_tags_result is changed
+          - update_tags_result.rule_group.tags.environment == "dev"
+          - update_tags_result.rule_group.tags.owner == "ansible"
+
+    - name: Update tags without purge - idempotency check
+      amazon.aws.route53resolver_firewall_rule_group:
+        name: "{{ rule_group_name }}"
+        state: present
+        tags:
+          owner: ansible
+        purge_tags: false
+      register: update_tags_idempotency_result
+
+    - ansible.builtin.assert:
+        that:
+          - update_tags_idempotency_result is not changed
+
+    - name: Update tags with purge
+      amazon.aws.route53resolver_firewall_rule_group:
+        name: "{{ rule_group_name }}"
+        state: present
+        tags:
+          environment: test
+        purge_tags: true
+      register: update_tags_purge_result
+
+    - ansible.builtin.assert:
+        that:
+          - update_tags_purge_result is changed
+          - update_tags_purge_result.rule_group.tags | length == 1
+          - update_tags_purge_result.rule_group.tags.environment == "test"
+
+    - name: Delete the DNS Firewall rule group - check mode
+      amazon.aws.route53resolver_firewall_rule_group:
+        name: "{{ rule_group_name }}"
+        state: absent
+      check_mode: true
+      register: delete_check_mode_result
+
+    - ansible.builtin.assert:
+        that:
+          - delete_check_mode_result is changed
+
+    - name: Get DNS Firewall rule group info - verify not deleted in check mode
+      amazon.aws.route53resolver_firewall_rule_group_info:
+        rule_group_id: "{{ create_result.rule_group.id }}"
+      register: info_after_check_mode_delete
+
+    - ansible.builtin.assert:
+        that:
+          - info_after_check_mode_delete.rule_groups | length == 1
+
+    - name: Delete the DNS Firewall rule group
+      amazon.aws.route53resolver_firewall_rule_group:
+        name: "{{ rule_group_name }}"
+        state: absent
+      register: delete_result
+
+    - ansible.builtin.assert:
+        that:
+          - delete_result is changed
+
+    - name: Delete the DNS Firewall rule group - idempotency check
+      amazon.aws.route53resolver_firewall_rule_group:
+        name: "{{ rule_group_name }}"
+        state: absent
+      register: delete_idempotency_result
+
+    - ansible.builtin.assert:
+        that:
+          - delete_idempotency_result is not changed
+
+    - name: Get DNS Firewall rule group info - verify it no longer exists
+      amazon.aws.route53resolver_firewall_rule_group_info:
+        rule_group_id: "{{ create_result.rule_group.id }}"
+      register: info_after_delete
+
+    - ansible.builtin.assert:
+        that:
+          - info_after_delete.rule_groups | length == 0
+
+  always:
+    - name: Ensure the DNS Firewall rule group created during this test is removed
+      amazon.aws.route53resolver_firewall_rule_group:
+        name: "{{ rule_group_name }}"
+        state: absent
+      ignore_errors: true

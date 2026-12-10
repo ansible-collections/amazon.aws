@@ -143,6 +143,8 @@ action_groups:
     - route53_info
     - route53_key_signing_key
     - route53_zone
+    - route53resolver_firewall_rule_group
+    - route53resolver_firewall_rule_group_info
     - s3_bucket
     - s3_bucket_info
     - s3_object
