@@ -115,7 +115,9 @@ rule_groups:
             returned: always
             type: str
         tags:
-            description: The tags associated with the rule group.
+            description:
+              - The tags associated with the rule group.
+              - Returned as an empty dict if the caller is not authorized to list tags for the resource.
             returned: always
             type: dict
             sample: {"environment": "dev"}
@@ -163,7 +165,7 @@ def main():
 
     result = []
     for rule_group in rule_groups:
-        tags = get_firewall_rule_group_tags(client, module, rule_group["Arn"])
+        tags = get_firewall_rule_group_tags(client, module, rule_group["Arn"], ignore_access_denied=True)
         if tags_filter and not all(tags.get(key) == value for key, value in tags_filter.items()):
             continue
         rule_group_snake = camel_dict_to_snake_dict(rule_group)

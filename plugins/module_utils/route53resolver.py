@@ -57,18 +57,23 @@ def find_firewall_rule_groups_by_name(connection, module, name):
     return [group for group in rule_groups if group.get("Name") == name]
 
 
-def get_firewall_rule_group_tags(connection, module, resource_arn):
+def get_firewall_rule_group_tags(connection, module, resource_arn, ignore_access_denied=False):
     """
     Returns a dict of tags associated with the given Route 53 Resolver resource.
 
     connection : boto3 route53resolver client
     module : AnsibleAWSModule object
     resource_arn : The ARN of the rule group to fetch tags for
+    ignore_access_denied : If True, return an empty dict instead of failing when the caller
+                           is not authorized to list tags for the resource. Used by read-only
+                           callers that should return partial results rather than fail outright.
     """
     try:
         paginator = connection.get_paginator("list_tags_for_resource")
         tags = paginator.paginate(ResourceArn=resource_arn).build_full_result()["Tags"]
     except (botocore.exceptions.BotoCoreError, botocore.exceptions.ClientError) as e:
+        if ignore_access_denied and is_boto3_error_code("AccessDeniedException", e) is botocore.exceptions.ClientError:
+            return {}
         module.fail_json_aws(e, msg=f"Failed to list tags for the resource {resource_arn}")
 
     return boto3_tag_list_to_ansible_dict(tags)
