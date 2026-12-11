@@ -139,6 +139,22 @@ options:
         description:
           -  The global cluster ID of an Aurora cluster that becomes the primary cluster in the new global database cluster.
         type: str
+    switchover:
+        description:
+          - Switch over an Aurora global database to O(db_cluster_identifier) without data loss.
+          - The target cluster must be a member of O(global_cluster_identifier).
+          - The action is idempotent when the target cluster is already the primary cluster.
+        type: bool
+        default: false
+        version_added: 13.0.0
+    failover:
+        description:
+          - Fail over an Aurora global database to O(db_cluster_identifier), allowing data loss.
+          - The target cluster must be a member of O(global_cluster_identifier).
+          - Use this action for unplanned outages. For planned regional changes, use O(switchover).
+        type: bool
+        default: false
+        version_added: 13.0.0
     enable_http_endpoint:
         description:
           -  A value that indicates whether to enable the HTTP endpoint for an Aurora Serverless DB cluster.
@@ -503,6 +519,18 @@ EXAMPLES = r"""
     global_cluster_identifier: '{{ global_cluster_id }}'
     remove_from_global_db: true
 
+- name: Switch over an Aurora global database to a secondary cluster
+  amazon.aws.rds_cluster:
+    db_cluster_identifier: '{{ target_cluster_arn }}'
+    global_cluster_identifier: '{{ global_cluster_id }}'
+    switchover: true
+
+- name: Fail over an Aurora global database to a secondary cluster
+  amazon.aws.rds_cluster:
+    db_cluster_identifier: '{{ target_cluster_arn }}'
+    global_cluster_identifier: '{{ global_cluster_id }}'
+    failover: true
+
 - name: Remove a cluster from global DB and Delete without creating a final snapshot
   amazon.aws.rds_cluster:
     engine: aurora
@@ -535,6 +563,20 @@ EXAMPLES = r"""
 """
 
 RETURN = r"""
+global_cluster:
+  description:
+    - The resulting Aurora global cluster state returned by the switchover or failover API.
+    - Includes the global cluster members and their writer status.
+  returned: when O(switchover=true) or O(failover=true)
+  type: dict
+  sample:
+    global_cluster_identifier: global-db
+    status: available
+    global_cluster_members:
+      - db_cluster_arn: arn:aws:rds:us-east-1:123456789012:cluster:primary
+        is_writer: false
+      - db_cluster_arn: arn:aws:rds:us-west-2:123456789012:cluster:secondary
+        is_writer: true
 activity_stream_status:
   description: The status of the database activity stream.
   returned: always
@@ -779,6 +821,7 @@ vpc_security_groups:
 from typing import Any
 from typing import Dict
 from typing import Optional
+from typing import Tuple
 
 try:
     from botocore.exceptions import BotoCoreError
@@ -1076,6 +1119,59 @@ def handle_remove_from_global_db(client, module: AnsibleAWSModule, cluster: Dict
     return True
 
 
+def handle_global_cluster_action(
+    client, module: AnsibleAWSModule, cluster: Dict[str, Any]
+) -> Tuple[bool, Dict[str, Any]]:
+    """Switch over or fail over an Aurora global database to the requested member."""
+    global_cluster_id = module.params["global_cluster_identifier"]
+    target_arn = cluster["DBClusterArn"]
+
+    try:
+        response = client.describe_global_clusters(GlobalClusterIdentifier=global_cluster_id)
+    except (BotoCoreError, ClientError) as e:
+        module.fail_json_aws(e, msg=f"Failed to describe global DB cluster {global_cluster_id}.")
+
+    global_clusters = response.get("GlobalClusters", [])
+    if not global_clusters:
+        module.fail_json(msg=f"Global DB cluster {global_cluster_id} was not found.")
+    global_cluster = global_clusters[0]
+    members = global_cluster.get("GlobalClusterMembers", [])
+    target_member = next(
+        (member for member in members if member.get("DBClusterArn") == target_arn), None
+    )
+    if target_member is None:
+        module.fail_json(
+            msg=(
+                f"DB cluster {module.params['db_cluster_identifier']} is not a member of "
+                f"global DB cluster {global_cluster_id}."
+            )
+        )
+
+    # A request to promote the existing writer is already satisfied.
+    if target_member.get("IsWriter"):
+        return False, global_cluster
+
+    if module.check_mode:
+        return True, global_cluster
+
+    try:
+        if module.params.get("switchover"):
+            result = client.switchover_global_cluster(
+                GlobalClusterIdentifier=global_cluster_id,
+                TargetDbClusterIdentifier=target_arn,
+            )
+        else:
+            result = client.failover_global_cluster(
+                GlobalClusterIdentifier=global_cluster_id,
+                TargetDbClusterIdentifier=target_arn,
+                AllowDataLoss=True,
+            )
+    except (BotoCoreError, ClientError) as e:
+        action = "switchover" if module.params.get("switchover") else "failover"
+        module.fail_json_aws(e, msg=f"Failed to {action} global DB cluster {global_cluster_id}.")
+    return True, result.get("GlobalCluster", global_cluster)
+
+
 def main():
     arg_spec = dict(
         state=dict(choices=["present", "absent", "started", "stopped"], default="present"),
@@ -1102,6 +1198,8 @@ def main():
         enable_cloudwatch_logs_exports=dict(type="list", elements="str"),
         deletion_protection=dict(type="bool"),
         global_cluster_identifier=dict(),
+        switchover=dict(type="bool", default=False),
+        failover=dict(type="bool", default=False),
         enable_http_endpoint=dict(type="bool"),
         copy_tags_to_snapshot=dict(type="bool"),
         domain=dict(),
@@ -1170,10 +1268,13 @@ def main():
             ["creation_source", "snapshot", ["snapshot_identifier", "engine"]],
             ["creation_source", "s3", required_by_s3_creation_source],
             ["remove_from_global_db", True, ["global_cluster_identifier", "db_cluster_identifier"]],
+            ["switchover", True, ["global_cluster_identifier", "db_cluster_identifier"]],
+            ["failover", True, ["global_cluster_identifier", "db_cluster_identifier"]],
         ],
         mutually_exclusive=[
             ["s3_bucket_name", "source_db_cluster_identifier", "snapshot_identifier"],
             ["use_latest_restorable_time", "restore_to_time"],
+            ["switchover", "failover", "remove_from_global_db"],
         ],
         supports_check_mode=True,
     )
@@ -1207,6 +1308,24 @@ def main():
 
     module.params["db_cluster_identifier"] = module.params["db_cluster_identifier"].lower()
     cluster = get_cluster(client, module, module.params["db_cluster_identifier"])
+
+    global_cluster_action = module.params.get("switchover") or module.params.get("failover")
+    if global_cluster_action:
+        if module.params["state"] != "present":
+            module.fail_json(msg="The switchover and failover actions require state=present.")
+        if module.params.get("promote"):
+            module.fail_json(msg="The switchover and failover actions cannot be combined with promote.")
+        if not cluster:
+            module.fail_json(msg=f"DB cluster {module.params['db_cluster_identifier']} was not found.")
+        changed, global_cluster = handle_global_cluster_action(client, module, cluster)
+        result = camel_dict_to_snake_dict(get_cluster(client, module, module.params["db_cluster_identifier"]))
+        if result:
+            result["tags"] = get_tags(client, module, result["db_cluster_arn"])
+        module.exit_json(
+            changed=changed,
+            global_cluster=camel_dict_to_snake_dict(global_cluster),
+            **result,
+        )
 
     if module.params["new_db_cluster_identifier"]:
         module.params["new_db_cluster_identifier"] = module.params["new_db_cluster_identifier"].lower()

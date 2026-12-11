@@ -348,3 +348,94 @@ def test_main_delete_cluster_with_final_snapshot(
     assert method_name == "delete_db_cluster"
     assert delete_params["SkipFinalSnapshot"] is False
     assert delete_params["FinalDBSnapshotIdentifier"] == "my-cluster-final"
+
+
+@pytest.fixture
+def global_cluster_action_fixture(ansible_module):
+    target_arn = "arn:aws:rds:us-west-2:123456789012:cluster:secondary"
+    cluster = {"DBClusterIdentifier": "secondary", "DBClusterArn": target_arn}
+    global_cluster = {
+        "GlobalClusterIdentifier": "global-db",
+        "GlobalClusterMembers": [
+            {"DBClusterArn": "arn:aws:rds:us-east-1:123456789012:cluster:primary", "IsWriter": True},
+            {"DBClusterArn": target_arn, "IsWriter": False},
+        ],
+    }
+    client = MagicMock()
+    client.describe_global_clusters.return_value = {"GlobalClusters": [global_cluster]}
+    ansible_module.params = {
+        "db_cluster_identifier": "secondary",
+        "global_cluster_identifier": "global-db",
+        "switchover": False,
+        "failover": False,
+    }
+    return client, ansible_module, cluster, global_cluster, target_arn
+
+
+def test_handle_global_cluster_switchover(global_cluster_action_fixture):
+    client, module, cluster, _global_cluster, target_arn = global_cluster_action_fixture
+    module.params["switchover"] = True
+    client.switchover_global_cluster.return_value = {"GlobalCluster": {"Status": "switching-over"}}
+
+    changed, result = rds_cluster.handle_global_cluster_action(client, module, cluster)
+
+    assert changed is True
+    assert result == {"Status": "switching-over"}
+    client.switchover_global_cluster.assert_called_once_with(
+        GlobalClusterIdentifier="global-db", TargetDbClusterIdentifier=target_arn
+    )
+    client.failover_global_cluster.assert_not_called()
+
+
+def test_handle_global_cluster_failover(global_cluster_action_fixture):
+    client, module, cluster, _global_cluster, target_arn = global_cluster_action_fixture
+    module.params["failover"] = True
+    client.failover_global_cluster.return_value = {"GlobalCluster": {"Status": "failing-over"}}
+
+    changed, result = rds_cluster.handle_global_cluster_action(client, module, cluster)
+
+    assert changed is True
+    assert result == {"Status": "failing-over"}
+    client.failover_global_cluster.assert_called_once_with(
+        GlobalClusterIdentifier="global-db", TargetDbClusterIdentifier=target_arn, AllowDataLoss=True
+    )
+    client.switchover_global_cluster.assert_not_called()
+
+
+def test_handle_global_cluster_action_noop_when_target_is_primary(global_cluster_action_fixture):
+    client, module, cluster, global_cluster, _target_arn = global_cluster_action_fixture
+    global_cluster["GlobalClusterMembers"][0]["IsWriter"] = False
+    global_cluster["GlobalClusterMembers"][1]["IsWriter"] = True
+
+    changed, result = rds_cluster.handle_global_cluster_action(client, module, cluster)
+
+    assert changed is False
+    assert result is global_cluster
+    client.switchover_global_cluster.assert_not_called()
+    client.failover_global_cluster.assert_not_called()
+
+
+def test_handle_global_cluster_action_invalid_target(global_cluster_action_fixture):
+    client, module, cluster, _global_cluster, _target_arn = global_cluster_action_fixture
+    cluster["DBClusterArn"] = "arn:aws:rds:us-west-2:123456789012:cluster:unrelated"
+
+    with pytest.raises(SystemExit):
+        rds_cluster.handle_global_cluster_action(client, module, cluster)
+
+    module.fail_json.assert_called_once_with(
+        msg="DB cluster secondary is not a member of global DB cluster global-db."
+    )
+    client.switchover_global_cluster.assert_not_called()
+    client.failover_global_cluster.assert_not_called()
+
+
+def test_handle_global_cluster_action_check_mode(global_cluster_action_fixture):
+    client, module, cluster, global_cluster, _target_arn = global_cluster_action_fixture
+    module.check_mode = True
+    module.params["switchover"] = True
+
+    changed, result = rds_cluster.handle_global_cluster_action(client, module, cluster)
+
+    assert changed is True
+    assert result is global_cluster
+    client.switchover_global_cluster.assert_not_called()
