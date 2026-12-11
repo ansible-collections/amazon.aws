@@ -73,6 +73,7 @@ def get_firewall_rule_group_tags(connection, module, resource_arn, ignore_access
         tags = paginator.paginate(ResourceArn=resource_arn).build_full_result()["Tags"]
     except (botocore.exceptions.BotoCoreError, botocore.exceptions.ClientError) as e:
         if ignore_access_denied and is_boto3_error_code("AccessDeniedException", e) is botocore.exceptions.ClientError:
+            module.warn(f"Permission denied listing tags for resource {resource_arn}")
             return {}
         module.fail_json_aws(e, msg=f"Failed to list tags for the resource {resource_arn}")
 
