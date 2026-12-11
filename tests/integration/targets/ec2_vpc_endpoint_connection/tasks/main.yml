@@ -175,6 +175,10 @@
           - "{{ consumer_endpoint.result.vpc_endpoint_id }}"
         state: accepted
       register: accept
+      # Right after creation the endpoint can report "still provisioning"; retry until ready.
+      until: accept is succeeded
+      retries: 20
+      delay: 15
 
     - name: Assert the accept was reported as changed
       ansible.builtin.assert:
@@ -233,6 +237,9 @@
           - "{{ consumer_endpoint.result.vpc_endpoint_id }}"
         state: rejected
       register: reject
+      until: reject is succeeded
+      retries: 20
+      delay: 15
 
     - name: Assert the reject was reported as changed
       ansible.builtin.assert:
