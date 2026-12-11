@@ -75,7 +75,9 @@ options:
   memory_size:
     description:
       - The amount of memory, in MB, your Lambda function is given.
-    default: 128
+      - Defaults to 128 MB when O(capacity_provider_config) is omitted.
+      - When O(capacity_provider_config) is set, defaults to the memory needed for at least one vCPU, or the current
+        memory size if larger.
     type: int
   vpc_subnet_ids:
     description:
@@ -149,6 +151,33 @@ options:
       - Required when O(state=present).
     type: str
     version_added: 7.3.0
+  capacity_provider_config:
+    description:
+      - Configure the function to use a Lambda Managed Instances capacity provider.
+      - Requires botocore >= 1.41.6.
+      - Managed Instances functions require a compatible runtime and sufficient memory.
+      - Code must be safe for concurrent invocations within the same execution environment.
+      - When omitted, the capacity provider configuration is not changed.
+      - Set this option on every task that manages a Managed Instances function to publish changes to C($LATEST.PUBLISHED)
+        for unqualified invocations. Without it, the module retains its existing publishing behavior.
+    type: dict
+    version_added: 13.0.0
+    suboptions:
+      capacity_provider_arn:
+        description:
+          - The ARN of the Lambda Managed Instances capacity provider.
+        type: str
+        required: true
+      per_execution_environment_max_concurrency:
+        description:
+          - Maximum number of concurrent requests per execution environment.
+          - Must be between 1 and 1600.
+        type: int
+      execution_environment_memory_gib_per_v_cpu:
+        description:
+          - Memory in GiB per vCPU for the execution environment. Defaults to 2.0 on creation.
+          - Must be between 2.0 and 8.0.
+        type: float
 author:
   - 'Steyn Huizinga (@steynovich)'
 extends_documentation_fragment:
@@ -220,6 +249,19 @@ EXAMPLES = r"""
     handler: 'hello_python.my_handler'
     layers:
       - layer_version_arn: 'arn:aws:lambda:us-east-1:123456789012:layer:python27-env:7'
+
+- name: Create a Lambda Managed Instances function
+  amazon.aws.lambda:
+    name: 'managed-function'
+    zip_file: 'code.zip'
+    runtime: 'python3.13'
+    role: 'arn:aws:iam::123456789012:role/lambda_basic_execution'
+    handler: 'index.handler'
+    memory_size: 4096
+    capacity_provider_config:
+      capacity_provider_arn: 'arn:aws:lambda:us-east-1:123456789012:capacity-provider:example'
+      per_execution_environment_max_concurrency: 10
+      execution_environment_memory_gib_per_v_cpu: 4.0
 """
 
 RETURN = r"""
@@ -309,6 +351,16 @@ configuration:
             returned: on success
             type: str
             sample: 'myFunction'
+        capacity_provider_config:
+            description: The function's Lambda Managed Instances capacity provider configuration.
+            returned: when the function uses a capacity provider
+            type: dict
+            sample:
+              lambda_managed_instances_capacity_provider_config:
+                capacity_provider_arn: 'arn:aws:lambda:us-east-1:123456789012:capacity-provider:example'
+                per_execution_environment_max_concurrency: 10
+                execution_environment_memory_gi_b_per_v_cpu: 4.0
+            version_added: 13.0.0
         handler:
             description: The function Lambda calls to begin executing your function.
             returned: on success
@@ -396,6 +448,7 @@ configuration:
 
 import base64
 import hashlib
+import math
 import re
 import traceback
 from collections import Counter
@@ -408,6 +461,7 @@ except ImportError:
     pass  # protected by AnsibleAWSModule
 
 from ansible.module_utils.common.dict_transformations import camel_dict_to_snake_dict
+from ansible.module_utils.common.dict_transformations import snake_dict_to_camel_dict
 
 from ansible_collections.amazon.aws.plugins.module_utils.botocore import is_boto3_error_code
 from ansible_collections.amazon.aws.plugins.module_utils.iam import get_aws_account_info
@@ -579,6 +633,376 @@ def _code_args(module, current_config):
     return code_kwargs
 
 
+def _capacity_provider_args(config) -> dict:
+    if config is None:
+        return {}
+    config = config.copy()
+    memory_ratio = config.pop("execution_environment_memory_gib_per_v_cpu", None)
+    config = snake_dict_to_camel_dict({key: value for key, value in config.items() if value is not None}, True)
+    if memory_ratio is not None:
+        config["ExecutionEnvironmentMemoryGiBPerVCpu"] = memory_ratio
+    return {"LambdaManagedInstancesCapacityProviderConfig": config}
+
+
+def _validate_capacity_provider_config(module, config) -> None:
+    if config is None:
+        return
+    module.require_botocore_at_least("1.41.6", reason="to configure Lambda Managed Instances")
+    concurrency = config.get("per_execution_environment_max_concurrency")
+    ratio = config.get("execution_environment_memory_gib_per_v_cpu")
+    if concurrency is not None and not 1 <= concurrency <= 1600:
+        module.fail_json(msg="per_execution_environment_max_concurrency must be between 1 and 1600")
+    if ratio is not None and not 2.0 <= ratio <= 8.0:
+        module.fail_json(msg="execution_environment_memory_gib_per_v_cpu must be between 2.0 and 8.0")
+
+
+def _managed_function_memory_size(module, config, current_config, memory_size, state) -> int:
+    if config is None:
+        return 128 if memory_size is None else memory_size
+    current_capacity = current_config.get("CapacityProviderConfig", {}).get(
+        "LambdaManagedInstancesCapacityProviderConfig", {}
+    )
+    ratio = config.get("execution_environment_memory_gib_per_v_cpu")
+    if ratio is None:
+        ratio = current_capacity.get("ExecutionEnvironmentMemoryGiBPerVCpu", 2.0)
+    minimum_memory = math.ceil(ratio * 1024)
+    if memory_size is None:
+        return max(minimum_memory, current_config.get("MemorySize", minimum_memory))
+    if state == "present" and memory_size < minimum_memory:
+        module.fail_json(
+            msg=f"memory_size must be at least {minimum_memory} MB for the configured memory-to-vCPU ratio"
+        )
+    return memory_size
+
+
+def _capacity_provider_update(capacity_provider_args, current_config) -> dict:
+    if not capacity_provider_args:
+        return {}
+    desired_capacity = capacity_provider_args["LambdaManagedInstancesCapacityProviderConfig"]
+    current_capacity = current_config.get("CapacityProviderConfig", {}).get(
+        "LambdaManagedInstancesCapacityProviderConfig", {}
+    )
+    if not any(current_capacity.get(key) != value for key, value in desired_capacity.items()):
+        return {}
+    for key in ("PerExecutionEnvironmentMaxConcurrency", "ExecutionEnvironmentMemoryGiBPerVCpu"):
+        if key not in desired_capacity and key in current_capacity:
+            desired_capacity[key] = current_capacity[key]
+    return {"CapacityProviderConfig": capacity_provider_args}
+
+
+def _managed_function_needs_publish(current_config, published_function) -> bool:
+    if not published_function:
+        return True
+    published_config = published_function["Configuration"]
+    keys = (
+        "Architectures",
+        "CapacityProviderConfig",
+        "CodeSha256",
+        "DeadLetterConfig",
+        "Description",
+        "Environment",
+        "Handler",
+        "KMSKeyArn",
+        "Layers",
+        "MemorySize",
+        "Role",
+        "Runtime",
+        "Timeout",
+        "TracingConfig",
+        "VpcConfig",
+    )
+    return any(current_config.get(key) != published_config.get(key) for key in keys)
+
+
+def _publish_managed_function(client, module, name) -> str:
+    wait_for_lambda(client, module, name)
+    try:
+        response = client.publish_version(FunctionName=name, PublishTo="LATEST_PUBLISHED")
+    except (BotoCoreError, ClientError) as e:
+        module.fail_json_aws(e, msg="Trying to publish Lambda Managed Instances function")
+    return response["Version"]
+
+
+def _get_published_managed_function(client, module, name) -> dict | None:
+    try:
+        return get_current_function(client, name, qualifier="$LATEST.PUBLISHED")
+    except (BotoCoreError, ClientError) as e:
+        module.fail_json_aws(e, msg="Trying to get published Lambda Managed Instances function")
+
+
+def _publish_managed_changes(
+    client,
+    module,
+    name,
+    managed,
+    current_config,
+    configuration_changed,
+    code_kwargs,
+    check_mode,
+    current_version,
+    changed,
+) -> tuple[str | None, bool]:
+    if not managed:
+        return current_version, changed
+    needs_publish = configuration_changed or bool(code_kwargs)
+    if not needs_publish:
+        published_function = _get_published_managed_function(client, module, name)
+        needs_publish = _managed_function_needs_publish(current_config, published_function)
+    if needs_publish:
+        if not check_mode:
+            current_version = _publish_managed_function(client, module, name)
+        changed = True
+    return current_version, changed
+
+
+def _role_arn(module, role) -> str:
+    if re.match(r"^arn:aws(-([a-z\-]+))?:iam", role):
+        return role
+    account_id, partition = get_aws_account_info(module)
+    return f"arn:{partition}:iam::{account_id}:role/{role}"
+
+
+def _layer_version_arns(module, client) -> list:
+    layer_arns = []
+    for layer in module.params.get("layers") or []:
+        layer_arn = layer.get("layer_version_arn")
+        if layer_arn is None:
+            layer_arn = get_layer_version_arn(module, client, layer.get("layer_name"), layer.get("version"))
+        layer_arns.append(layer_arn)
+    return layer_arns
+
+
+def _dead_letter_update_args(dead_letter_arn, current_config) -> dict:
+    if dead_letter_arn is None:
+        return {}
+    current_dead_letter = current_config.get("DeadLetterConfig")
+    if current_dead_letter:
+        if current_dead_letter["TargetArn"] != dead_letter_arn:
+            return {"DeadLetterConfig": {"TargetArn": dead_letter_arn}}
+    elif dead_letter_arn != "":
+        return {"DeadLetterConfig": {"TargetArn": dead_letter_arn}}
+    return {}
+
+
+def _vpc_update_args(subnet_ids, security_group_ids, current_config) -> dict:
+    if subnet_ids:
+        current_vpc = current_config.get("VpcConfig")
+        if current_vpc:
+            subnet_ids_changed = sorted(subnet_ids) != sorted(current_vpc["SubnetIds"])
+            security_groups_changed = sorted(security_group_ids) != sorted(current_vpc["SecurityGroupIds"])
+            if not subnet_ids_changed and not security_groups_changed:
+                return {}
+        return {"VpcConfig": {"SubnetIds": subnet_ids, "SecurityGroupIds": security_group_ids}}
+    current_vpc = current_config.get("VpcConfig")
+    if current_vpc and current_vpc.get("VpcId"):
+        return {"VpcConfig": {"SubnetIds": [], "SecurityGroupIds": []}}
+    return {}
+
+
+def _layers_update_args(layers, current_config) -> dict:
+    if layers and Counter(layers) != Counter((layer["Arn"] for layer in current_config.get("Layers", []))):
+        return {"Layers": layers}
+    return {}
+
+
+def _function_identity_update_args(params, current_config, role_arn, memory_size) -> dict:
+    function_args = {}
+    if role_arn and current_config["Role"] != role_arn:
+        function_args["Role"] = role_arn
+    if params.get("handler") and current_config["Handler"] != params["handler"]:
+        function_args["Handler"] = params["handler"]
+    if params.get("description") and current_config["Description"] != params["description"]:
+        function_args["Description"] = params["description"]
+    if params.get("timeout") and current_config["Timeout"] != params["timeout"]:
+        function_args["Timeout"] = params["timeout"]
+    if memory_size and current_config["MemorySize"] != memory_size:
+        function_args["MemorySize"] = memory_size
+    return function_args
+
+
+def _function_runtime_update_args(params, current_config) -> dict:
+    function_args = {}
+    if params.get("image_uri") is not None and current_config["PackageType"] != "Image":
+        function_args["PackageType"] = "Image"
+    if params.get("runtime") and current_config["Runtime"] != params["runtime"]:
+        function_args["Runtime"] = params["runtime"]
+    environment_variables = params.get("environment_variables")
+    if (
+        environment_variables is not None
+        and current_config.get("Environment", {}).get("Variables", {}) != environment_variables
+    ):
+        function_args["Environment"] = {"Variables": environment_variables}
+    function_args.update(_dead_letter_update_args(params.get("dead_letter_arn"), current_config))
+    tracing_mode = params.get("tracing_mode")
+    if tracing_mode and current_config.get("TracingConfig", {}).get("Mode", "PassThrough") != tracing_mode:
+        function_args["TracingConfig"] = {"Mode": tracing_mode}
+    if params.get("kms_key_arn"):
+        function_args["KMSKeyArn"] = params["kms_key_arn"]
+    return function_args
+
+
+def _function_configuration_args(module, role_arn, memory_size, layers, capacity_provider_args, current_config) -> dict:
+    params = module.params
+    function_args = {"FunctionName": params["name"]}
+    function_args.update(_function_identity_update_args(params, current_config, role_arn, memory_size))
+    function_args.update(_function_runtime_update_args(params, current_config))
+    function_args.update(_capacity_provider_update(capacity_provider_args, current_config))
+    function_args.update(
+        _vpc_update_args(params.get("vpc_subnet_ids"), params.get("vpc_security_group_ids"), current_config)
+    )
+    function_args.update(_layers_update_args(layers, current_config))
+    return function_args
+
+
+def _update_function_configuration(client, module, name, function_args) -> tuple[bool, str | None]:
+    if len(function_args) <= 1:
+        return False, None
+    current_version = None
+    if not module.check_mode:
+        wait_for_lambda(client, module, name)
+        try:
+            response = client.update_function_configuration(aws_retry=True, **function_args)
+            current_version = response["Version"]
+        except (BotoCoreError, ClientError) as e:
+            module.fail_json_aws(e, msg="Trying to update lambda configuration")
+    return True, current_version
+
+
+def _update_function_code(client, module, name, current_config, managed) -> tuple[dict, str | None]:
+    code_args = _code_args(module, current_config)
+    if not code_args:
+        return {}, None
+    code_args.update({"FunctionName": name, "Publish": not managed})
+    current_version = None
+    if not module.check_mode:
+        wait_for_lambda(client, module, name)
+        try:
+            response = client.update_function_code(aws_retry=True, **code_args)
+            current_version = response["Version"]
+        except (BotoCoreError, ClientError) as e:
+            module.fail_json_aws(e, msg="Trying to upload new code")
+    return code_args, current_version
+
+
+def _update_existing_function(
+    client, module, current_function, current_config, role_arn, memory_size, layers, capacity_provider_args, managed
+) -> None:
+    name = module.params["name"]
+    function_args = _function_configuration_args(
+        module, role_arn, memory_size, layers, capacity_provider_args, current_config
+    )
+    configuration_changed, current_version = _update_function_configuration(client, module, name, function_args)
+    changed = configuration_changed
+    if module.params.get("tags") is not None:
+        changed = (
+            set_tag(client, module, module.params["tags"], current_function, module.params.get("purge_tags")) or changed
+        )
+    code_args, code_version = _update_function_code(client, module, name, current_config, managed)
+    changed = bool(code_args) or changed
+    current_version = code_version or current_version
+    current_version, changed = _publish_managed_changes(
+        client,
+        module,
+        name,
+        managed,
+        current_config,
+        configuration_changed,
+        code_args,
+        module.check_mode,
+        current_version,
+        changed,
+    )
+    response = get_current_function(client, name, qualifier=current_version)
+    if not response:
+        module.fail_json(msg="Unable to get function information after updating")
+    response = format_response(response)
+    code_args.pop("ZipFile", None)
+    module.exit_json(changed=changed, code_kwargs=code_args, func_kwargs=function_args, **response)
+
+
+def _create_function_runtime_args(params) -> dict:
+    function_args = {}
+    if params.get("description") is not None:
+        function_args["Description"] = params["description"]
+    if params.get("image_uri") is not None:
+        function_args["PackageType"] = "Image"
+    if params.get("runtime") is not None:
+        function_args["Runtime"] = params["runtime"]
+    if params.get("handler") is not None:
+        function_args["Handler"] = params["handler"]
+    if params.get("environment_variables"):
+        function_args["Environment"] = {"Variables": params["environment_variables"]}
+    if params.get("dead_letter_arn"):
+        function_args["DeadLetterConfig"] = {"TargetArn": params["dead_letter_arn"]}
+    if params.get("tracing_mode"):
+        function_args["TracingConfig"] = {"Mode": params["tracing_mode"]}
+    if params.get("kms_key_arn"):
+        function_args["KMSKeyArn"] = params["kms_key_arn"]
+    return function_args
+
+
+def _create_function_network_args(params, layers, capacity_provider_args) -> dict:
+    function_args = {}
+    if capacity_provider_args:
+        function_args["CapacityProviderConfig"] = capacity_provider_args
+    if params.get("vpc_subnet_ids"):
+        function_args["VpcConfig"] = {
+            "SubnetIds": params["vpc_subnet_ids"],
+            "SecurityGroupIds": params["vpc_security_group_ids"],
+        }
+    if layers:
+        function_args["Layers"] = layers
+    if params.get("tags"):
+        function_args["Tags"] = params["tags"]
+    return function_args
+
+
+def _create_function_args(module, role_arn, memory_size, layers, capacity_provider_args, managed) -> dict:
+    params = module.params
+    function_args = {
+        "FunctionName": params["name"],
+        "Publish": not managed,
+        "Role": role_arn,
+        "Timeout": params.get("timeout"),
+        "MemorySize": memory_size,
+    }
+    code = _code_args(module, {})
+    if not code:
+        module.fail_json(msg="Either S3 object or path to zipfile required")
+    if "Architectures" in code:
+        function_args["Architectures"] = code.pop("Architectures")
+    function_args["Code"] = code
+    function_args.update(_create_function_runtime_args(params))
+    function_args.update(_create_function_network_args(params, layers, capacity_provider_args))
+    return function_args
+
+
+def _create_function(client, module, role_arn, memory_size, layers, capacity_provider_args, managed) -> None:
+    function_args = _create_function_args(module, role_arn, memory_size, layers, capacity_provider_args, managed)
+    if module.check_mode:
+        module.exit_json(changed=True)
+    try:
+        response = client.create_function(aws_retry=True, **function_args)
+        current_version = response["Version"]
+    except (BotoCoreError, ClientError) as e:
+        module.fail_json_aws(e, msg="Trying to create function")
+    if managed:
+        current_version = _publish_managed_function(client, module, module.params["name"])
+    response = get_current_function(client, module.params["name"], qualifier=current_version)
+    if not response:
+        module.fail_json(msg="Unable to get function information after creating")
+    module.exit_json(changed=True, **format_response(response))
+
+
+def _delete_function(client, module, name) -> None:
+    try:
+        if not module.check_mode:
+            client.delete_function(FunctionName=name, aws_retry=True)
+    except (BotoCoreError, ClientError) as e:
+        module.fail_json_aws(e, msg="Trying to delete Lambda function")
+    module.exit_json(changed=True)
+
+
 def main():
     argument_spec = dict(
         name=dict(required=True),
@@ -593,7 +1017,7 @@ def main():
         s3_object_version=dict(),
         description=dict(default=""),
         timeout=dict(type="int", default=3),
-        memory_size=dict(type="int", default=128),
+        memory_size=dict(type="int"),
         vpc_subnet_ids=dict(type="list", elements="str"),
         vpc_security_group_ids=dict(type="list", elements="str"),
         environment_variables=dict(type="dict"),
@@ -603,6 +1027,14 @@ def main():
         architecture=dict(choices=["x86_64", "arm64"], type="str", aliases=["architectures"]),
         tags=dict(type="dict", aliases=["resource_tags"]),
         purge_tags=dict(type="bool", default=True),
+        capacity_provider_config=dict(
+            type="dict",
+            options=dict(
+                capacity_provider_arn=dict(type="str", required=True),
+                per_execution_environment_max_concurrency=dict(type="int"),
+                execution_environment_memory_gib_per_v_cpu=dict(type="float"),
+            ),
+        ),
         layers=dict(
             type="list",
             elements="dict",
@@ -650,27 +1082,11 @@ def main():
         required_if=required_if,
     )
 
-    name = module.params.get("name")
-    state = module.params.get("state").lower()
-    runtime = module.params.get("runtime")
-    role = module.params.get("role")
-    handler = module.params.get("handler")
-    description = module.params.get("description")
-    timeout = module.params.get("timeout")
-    memory_size = module.params.get("memory_size")
-    vpc_subnet_ids = module.params.get("vpc_subnet_ids")
-    vpc_security_group_ids = module.params.get("vpc_security_group_ids")
-    environment_variables = module.params.get("environment_variables")
-    dead_letter_arn = module.params.get("dead_letter_arn")
-    tracing_mode = module.params.get("tracing_mode")
-    tags = module.params.get("tags")
-    purge_tags = module.params.get("purge_tags")
-    kms_key_arn = module.params.get("kms_key_arn")
-    image_uri = module.params.get("image_uri")
-    layers = []
-
-    check_mode = module.check_mode
-    changed = False
+    name = module.params["name"]
+    state = module.params["state"].lower()
+    capacity_provider_config = module.params.get("capacity_provider_config")
+    capacity_provider_args = _capacity_provider_args(capacity_provider_config)
+    _validate_capacity_provider_config(module, capacity_provider_config)
 
     try:
         client = module.client("lambda", retry_decorator=AWSRetry.jittered_backoff())
@@ -678,224 +1094,37 @@ def main():
         module.fail_json_aws(e, msg="Trying to connect to AWS")
 
     if state == "present":
-        if re.match(r"^arn:aws(-([a-z\-]+))?:iam", role):
-            role_arn = role
-        else:
-            # get account ID and assemble ARN
-            account_id, partition = get_aws_account_info(module)
-            role_arn = f"arn:{partition}:iam::{account_id}:role/{role}"
+        role_arn = _role_arn(module, module.params["role"])
+        layers = _layer_version_arns(module, client)
+    else:
+        role_arn = None
+        layers = []
 
-        # create list of layer version arn
-        if module.params.get("layers"):
-            for layer in module.params.get("layers"):
-                layer_version_arn = layer.get("layer_version_arn")
-                if layer_version_arn is None:
-                    layer_version_arn = get_layer_version_arn(
-                        module, client, layer.get("layer_name"), layer.get("version")
-                    )
-                layers.append(layer_version_arn)
-
-    # Get function configuration if present, False otherwise
     current_function = get_current_function(client, name)
-
-    # Update existing Lambda function
-    if state == "present" and current_function:
-        # Get current state
-        current_config = current_function["Configuration"]
-        current_version = None
-
-        # Update function configuration
-        func_kwargs = {"FunctionName": name}
-
-        # Update configuration if needed
-        if role_arn and current_config["Role"] != role_arn:
-            func_kwargs.update({"Role": role_arn})
-        if handler and current_config["Handler"] != handler:
-            func_kwargs.update({"Handler": handler})
-        if description and current_config["Description"] != description:
-            func_kwargs.update({"Description": description})
-        if timeout and current_config["Timeout"] != timeout:
-            func_kwargs.update({"Timeout": timeout})
-        if memory_size and current_config["MemorySize"] != memory_size:
-            func_kwargs.update({"MemorySize": memory_size})
-        if image_uri is not None and current_config["PackageType"] != "Image":
-            func_kwargs.update({"PackageType": "Image"})
-        if runtime and current_config["Runtime"] != runtime:
-            func_kwargs.update({"Runtime": runtime})
-        if (environment_variables is not None) and (
-            current_config.get("Environment", {}).get("Variables", {}) != environment_variables
-        ):
-            func_kwargs.update({"Environment": {"Variables": environment_variables}})
-        if dead_letter_arn is not None:
-            if current_config.get("DeadLetterConfig"):
-                if current_config["DeadLetterConfig"]["TargetArn"] != dead_letter_arn:
-                    func_kwargs.update({"DeadLetterConfig": {"TargetArn": dead_letter_arn}})
-            else:
-                if dead_letter_arn != "":
-                    func_kwargs.update({"DeadLetterConfig": {"TargetArn": dead_letter_arn}})
-        if tracing_mode and (current_config.get("TracingConfig", {}).get("Mode", "PassThrough") != tracing_mode):
-            func_kwargs.update({"TracingConfig": {"Mode": tracing_mode}})
-        if kms_key_arn:
-            func_kwargs.update({"KMSKeyArn": kms_key_arn})
-
-        # If VPC configuration is desired
-        if vpc_subnet_ids:
-            if "VpcConfig" in current_config:
-                # Compare VPC config with current config
-                current_vpc_subnet_ids = current_config["VpcConfig"]["SubnetIds"]
-                current_vpc_security_group_ids = current_config["VpcConfig"]["SecurityGroupIds"]
-
-                subnet_net_id_changed = sorted(vpc_subnet_ids) != sorted(current_vpc_subnet_ids)
-                vpc_security_group_ids_changed = sorted(vpc_security_group_ids) != sorted(
-                    current_vpc_security_group_ids
-                )
-
-            if "VpcConfig" not in current_config or subnet_net_id_changed or vpc_security_group_ids_changed:
-                new_vpc_config = {"SubnetIds": vpc_subnet_ids, "SecurityGroupIds": vpc_security_group_ids}
-                func_kwargs.update({"VpcConfig": new_vpc_config})
+    current_config = current_function["Configuration"] if current_function else {}
+    managed = bool(capacity_provider_args)
+    memory_size = _managed_function_memory_size(
+        module, capacity_provider_config, current_config, module.params.get("memory_size"), state
+    )
+    if state == "present":
+        if current_function:
+            _update_existing_function(
+                client,
+                module,
+                current_function,
+                current_config,
+                role_arn,
+                memory_size,
+                layers,
+                capacity_provider_args,
+                managed,
+            )
         else:
-            # No VPC configuration is desired, assure VPC config is empty when present in current config
-            if "VpcConfig" in current_config and current_config["VpcConfig"].get("VpcId"):
-                func_kwargs.update({"VpcConfig": {"SubnetIds": [], "SecurityGroupIds": []}})
-
-        # Check layers
-        if layers:
-            # compare two lists to see if the target layers are equal to the current
-            current_layers = current_config.get("Layers", [])
-            if Counter(layers) != Counter((f["Arn"] for f in current_layers)):
-                func_kwargs.update({"Layers": layers})
-
-        # Upload new configuration if configuration has changed
-        if len(func_kwargs) > 1:
-            if not check_mode:
-                wait_for_lambda(client, module, name)
-
-            try:
-                if not check_mode:
-                    response = client.update_function_configuration(aws_retry=True, **func_kwargs)
-                    current_version = response["Version"]
-                changed = True
-            except (BotoCoreError, ClientError) as e:
-                module.fail_json_aws(e, msg="Trying to update lambda configuration")
-
-        # Tag Function
-        if tags is not None:
-            if set_tag(client, module, tags, current_function, purge_tags):
-                changed = True
-
-        code_kwargs = _code_args(module, current_config)
-        if code_kwargs:
-            # Update code configuration
-            code_kwargs.update({"FunctionName": name, "Publish": True})
-
-            if not check_mode:
-                wait_for_lambda(client, module, name)
-
-            try:
-                if not check_mode:
-                    response = client.update_function_code(aws_retry=True, **code_kwargs)
-                    current_version = response["Version"]
-                changed = True
-            except (BotoCoreError, ClientError) as e:
-                module.fail_json_aws(e, msg="Trying to upload new code")
-
-        # Describe function code and configuration
-        response = get_current_function(client, name, qualifier=current_version)
-        if not response:
-            module.fail_json(msg="Unable to get function information after updating")
-        response = format_response(response)
-        # We're done
-        # "ZipFile" attribute contains non UTF-8 data. Ansible considers it an error
-        # starting with version 2.18. Removing it from the output avoids the error.
-        code_kwargs.pop("ZipFile", None)
-        module.exit_json(changed=changed, code_kwargs=code_kwargs, func_kwargs=func_kwargs, **response)
-
-    # Function doesn't exist, create new Lambda function
-    elif state == "present":
-        func_kwargs = {
-            "FunctionName": name,
-            "Publish": True,
-            "Role": role_arn,
-            "Timeout": timeout,
-            "MemorySize": memory_size,
-        }
-
-        code = _code_args(module, {})
-        if not code:
-            module.fail_json(msg="Either S3 object or path to zipfile required")
-        if "Architectures" in code:
-            func_kwargs.update({"Architectures": code.pop("Architectures")})
-        func_kwargs.update({"Code": code})
-
-        if description is not None:
-            func_kwargs.update({"Description": description})
-
-        if image_uri is not None:
-            func_kwargs.update({"PackageType": "Image"})
-
-        if runtime is not None:
-            func_kwargs.update({"Runtime": runtime})
-
-        if handler is not None:
-            func_kwargs.update({"Handler": handler})
-
-        if environment_variables:
-            func_kwargs.update({"Environment": {"Variables": environment_variables}})
-
-        if dead_letter_arn:
-            func_kwargs.update({"DeadLetterConfig": {"TargetArn": dead_letter_arn}})
-
-        if tracing_mode:
-            func_kwargs.update({"TracingConfig": {"Mode": tracing_mode}})
-
-        if kms_key_arn:
-            func_kwargs.update({"KMSKeyArn": kms_key_arn})
-
-        # If VPC configuration is given
-        if vpc_subnet_ids:
-            func_kwargs.update({"VpcConfig": {"SubnetIds": vpc_subnet_ids, "SecurityGroupIds": vpc_security_group_ids}})
-
-        # Layers
-        if layers:
-            func_kwargs.update({"Layers": layers})
-
-        # Tag Function
-        if tags:
-            func_kwargs.update({"Tags": tags})
-
-        # Function would have been created if not check mode
-        if check_mode:
-            module.exit_json(changed=True)
-
-        # Finally try to create function
-        current_version = None
-        try:
-            response = client.create_function(aws_retry=True, **func_kwargs)
-            current_version = response["Version"]
-            changed = True
-        except (BotoCoreError, ClientError) as e:
-            module.fail_json_aws(e, msg="Trying to create function")
-
-        response = get_current_function(client, name, qualifier=current_version)
-        if not response:
-            module.fail_json(msg="Unable to get function information after creating")
-        response = format_response(response)
-        module.exit_json(changed=changed, **response)
-
-    # Delete existing Lambda function
-    if state == "absent" and current_function:
-        try:
-            if not check_mode:
-                client.delete_function(FunctionName=name, aws_retry=True)
-            changed = True
-        except (BotoCoreError, ClientError) as e:
-            module.fail_json_aws(e, msg="Trying to delete Lambda function")
-
-        module.exit_json(changed=changed)
-
-    # Function already absent, do nothing
-    elif state == "absent":
-        module.exit_json(changed=changed)
+            _create_function(client, module, role_arn, memory_size, layers, capacity_provider_args, managed)
+    elif current_function:
+        _delete_function(client, module, name)
+    else:
+        module.exit_json(changed=False)
 
 
 if __name__ == "__main__":
