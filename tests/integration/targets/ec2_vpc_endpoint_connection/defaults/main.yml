@@ -1,0 +1,16 @@
+---
+vpc_name: "{{ resource_prefix }}-vpc-endpoint-conn"
+vpc_cidr: "10.228.0.0/16"
+subnet_cidr_1: "10.228.1.0/24"
+subnet_cidr_2: "10.228.2.0/24"
+# NLB names are limited to 32 characters, must be alphanumeric/hyphen and not end with a hyphen.
+nlb_name: "{{ resource_prefix[:28] | regex_replace('-+$', '') }}-nlb"
+security_group_name: "{{ resource_prefix }}-vpce-conn-sg"
+
+# The provider-side VPC endpoint service configuration has no dedicated module yet, so those
+# calls use the AWS CLI. This environment mirrors the module_defaults credentials.
+aws_cli_env:
+  AWS_ACCESS_KEY_ID: "{{ aws_access_key }}"
+  AWS_SECRET_ACCESS_KEY: "{{ aws_secret_key }}"
+  AWS_SESSION_TOKEN: "{{ security_token | default('') }}"
+  AWS_DEFAULT_REGION: "{{ aws_region }}"
