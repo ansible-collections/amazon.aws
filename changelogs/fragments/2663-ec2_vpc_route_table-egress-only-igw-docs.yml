@@ -1,0 +1,2 @@
+trivial:
+  - ec2_vpc_route_table - Document ``egress_only_internet_gateway_id`` as a possible route target (https://github.com/ansible-collections/amazon.aws/pull/2663).
