@@ -42,6 +42,21 @@
           az: "{{ az_info.availability_zones[1].zone_name }}"
       register: subnets
 
+    - name: Create a security group for the interface endpoint
+      amazon.aws.ec2_security_group:
+        name: "{{ security_group_name }}"
+        description: "Security group for {{ resource_prefix }} VPC endpoint connection test"
+        vpc_id: "{{ vpc.vpc.id }}"
+        rules:
+          - proto: tcp
+            ports:
+              - 443
+            cidr_ip: "{{ vpc_cidr }}"
+        tags:
+          AnsibleTest: ec2_vpc_endpoint_connection
+          AnsibleRun: "{{ resource_prefix }}"
+      register: endpoint_sg
+
     - name: Create a Network Load Balancer (the service backend)
       community.aws.elb_network_lb:
         name: "{{ nlb_name }}"
@@ -94,6 +109,8 @@
         service: "{{ endpoint_service_name }}"
         vpc_endpoint_type: Interface
         vpc_endpoint_subnets: "{{ subnets.results | map(attribute='subnet.id') | list }}"
+        vpc_endpoint_security_groups:
+          - "{{ endpoint_sg.group_id }}"
         wait: false
         tags:
           AnsibleTest: ec2_vpc_endpoint_connection
@@ -284,6 +301,17 @@
         name: "{{ nlb_name }}"
         state: absent
         wait: true
+      ignore_errors: true  # noqa: ignore-errors
+
+    - name: Delete the security group
+      amazon.aws.ec2_security_group:
+        name: "{{ security_group_name }}"
+        state: absent
+      register: sg_delete
+      # The endpoint/NLB network interfaces referencing the group may linger briefly.
+      until: sg_delete is succeeded
+      retries: 20
+      delay: 15
       ignore_errors: true  # noqa: ignore-errors
 
     - name: Delete the subnets
