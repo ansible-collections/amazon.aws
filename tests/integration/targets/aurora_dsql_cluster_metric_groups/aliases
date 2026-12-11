@@ -1,0 +1,8 @@
+# Disabled until the aws-terminator policy for Aurora DSQL is merged
+disabled
+time=10m
+
+cloud/aws
+
+aurora_dsql_cluster
+aurora_dsql_cluster_info

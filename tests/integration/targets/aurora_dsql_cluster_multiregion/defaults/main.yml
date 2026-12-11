@@ -1,0 +1,26 @@
+---
+# Cluster A runs in aws_region (expected us-east-1), cluster B in the peer Region.
+dsql_peer_region: us-east-2
+dsql_witness_region: us-west-2
+# Used only to prove the witness Region cannot change once the clusters are peered
+dsql_other_witness_region: eu-west-1
+cluster_name: "{{ resource_prefix }}-mr"
+# Regions that support Aurora DSQL multi-Region clusters, as peers or as the witness
+dsql_multi_region_regions:
+  - us-east-1
+  - us-east-2
+  - us-west-2
+  - ca-central-1
+  - ca-west-1
+  - ap-east-1
+  - ap-south-1
+  - ap-northeast-1
+  - ap-northeast-2
+  - ap-northeast-3
+  - ap-southeast-1
+  - eu-central-1
+  - eu-west-1
+  - eu-west-2
+  - eu-west-3
+  - eu-south-2
+  - eu-north-1

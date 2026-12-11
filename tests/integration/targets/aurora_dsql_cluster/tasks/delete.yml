@@ -1,0 +1,120 @@
+---
+# Scenarios 15-18: deletion protection, delete and delete of a missing cluster
+- name: Delete the renamed cluster while deletion protection is on
+  amazon.aws.aurora_dsql_cluster:
+    name: "{{ cluster_name_renamed }}"
+    state: absent
+  register: result
+  ignore_errors: true
+
+- name: Assert that deletion protection blocks the delete
+  ansible.builtin.assert:
+    that:
+      - result is failed
+      - '"deletion_protection_enabled: false" in result.msg'
+
+- name: Look up the protected cluster
+  amazon.aws.aurora_dsql_cluster_info:
+    name: "{{ cluster_name_renamed }}"
+  register: result
+
+- name: Assert that the protected cluster still exists
+  ansible.builtin.assert:
+    that:
+      - result.clusters | length == 1
+      - result.clusters[0].arn == main_arn
+
+- name: Delete the renamed cluster - check mode
+  amazon.aws.aurora_dsql_cluster:
+    name: "{{ cluster_name_renamed }}"
+    state: absent
+    deletion_protection_enabled: false
+  check_mode: true
+  register: result
+
+- name: Look up the cluster after the check mode delete
+  amazon.aws.aurora_dsql_cluster_info:
+    identifier: "{{ main_identifier }}"
+  register: info
+
+- name: Assert that check mode would have deleted the cluster
+  ansible.builtin.assert:
+    that:
+      - result is changed
+      - 'result.msg == "Check mode: would have deleted cluster " ~ main_identifier ~ "."'
+      - info.clusters | length == 1
+      - info.clusters[0].deletion_protection_enabled
+
+- name: Delete the renamed cluster
+  amazon.aws.aurora_dsql_cluster:
+    name: "{{ cluster_name_renamed }}"
+    state: absent
+    deletion_protection_enabled: false
+  register: result
+
+- name: Look up the cluster after the delete
+  amazon.aws.aurora_dsql_cluster_info:
+    identifier: "{{ main_identifier }}"
+  register: info
+
+- name: Assert that the cluster was deleted
+  ansible.builtin.assert:
+    that:
+      - result is changed
+      - result.msg == "Deleted cluster " ~ main_identifier ~ "."
+      - result.cluster == {}
+      - info.clusters == []
+
+- name: Delete the renamed cluster again - check mode
+  amazon.aws.aurora_dsql_cluster:
+    name: "{{ cluster_name_renamed }}"
+    state: absent
+    deletion_protection_enabled: false
+  check_mode: true
+  register: result
+
+- name: Assert that check mode would delete nothing
+  ansible.builtin.assert:
+    that:
+      - result is not changed
+      - result.cluster == {}
+
+- name: Delete the renamed cluster again
+  amazon.aws.aurora_dsql_cluster:
+    name: "{{ cluster_name_renamed }}"
+    state: absent
+    deletion_protection_enabled: false
+  register: result
+
+- name: Assert that deleting again changed nothing
+  ansible.builtin.assert:
+    that:
+      - result is not changed
+      - result.msg == "Cluster not found, nothing to delete."
+      - result.cluster == {}
+
+# Scenario 8: AWS rejects made-up identifiers as malformed, so the deleted cluster's own identifier
+# stands in for a well-formed one that does not exist.
+- name: Present with the identifier of the deleted cluster
+  amazon.aws.aurora_dsql_cluster:
+    identifier: "{{ main_identifier }}"
+  register: result
+  ignore_errors: true
+
+- name: Assert that an identifier that does not exist fails
+  ansible.builtin.assert:
+    that:
+      - result is failed
+      - result.msg == "Cluster " ~ main_identifier ~ " not found."
+
+- name: Delete the cluster again by identifier
+  amazon.aws.aurora_dsql_cluster:
+    identifier: "{{ main_identifier }}"
+    state: absent
+  register: result
+
+- name: Assert that deleting by an identifier that does not exist changed nothing
+  ansible.builtin.assert:
+    that:
+      - result is not changed
+      - result.cluster == {}

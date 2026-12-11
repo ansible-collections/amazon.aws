@@ -1,0 +1,40 @@
+---
+# Scenarios 22-23: wait false, and a name lookup that sees a CREATING cluster
+- name: Create the nowait cluster without waiting
+  amazon.aws.aurora_dsql_cluster:
+    name: "{{ cluster_name_nowait }}"
+    deletion_protection_enabled: false
+    wait: false
+  register: create_result
+
+- name: Record the nowait cluster identifier
+  ansible.builtin.set_fact:
+    nowait_identifier: "{{ create_result.cluster.identifier }}"
+
+- name: Create the nowait cluster again straight away
+  amazon.aws.aurora_dsql_cluster:
+    name: "{{ cluster_name_nowait }}"
+    deletion_protection_enabled: false
+    wait: false
+  register: rerun_result
+
+- name: Assert that the rerun found the CREATING cluster and waited for it
+  ansible.builtin.assert:
+    that:
+      - create_result is changed
+      - create_result.cluster.status == "CREATING"
+      - rerun_result is not changed
+      - rerun_result.cluster.identifier == nowait_identifier
+      - rerun_result.cluster.status in ["ACTIVE", "IDLE"]
+
+- name: Delete the nowait cluster by name
+  amazon.aws.aurora_dsql_cluster:
+    name: "{{ cluster_name_nowait }}"
+    state: absent
+  register: result
+
+- name: Assert that the nowait cluster was deleted
+  ansible.builtin.assert:
+    that:
+      - result is changed
+      - result.msg == "Deleted cluster " ~ nowait_identifier ~ "."

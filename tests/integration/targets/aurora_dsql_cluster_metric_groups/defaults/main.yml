@@ -1,0 +1,2 @@
+---
+cluster_name: "{{ resource_prefix }}-metrics"

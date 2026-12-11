@@ -1,0 +1,86 @@
+---
+# Scenarios 19-21: two clusters with the same name
+- name: Create the dup cluster without waiting
+  amazon.aws.aurora_dsql_cluster:
+    name: "{{ cluster_name_dup }}"
+    deletion_protection_enabled: false
+    wait: false
+  register: dup
+
+- name: Record the dup cluster identifier
+  ansible.builtin.set_fact:
+    dup_identifier: "{{ dup.cluster.identifier }}"
+
+- name: Create the dup2 cluster without waiting
+  amazon.aws.aurora_dsql_cluster:
+    name: "{{ cluster_name_dup2 }}"
+    deletion_protection_enabled: false
+    wait: false
+  register: dup2
+
+- name: Record the dup2 cluster identifier
+  ansible.builtin.set_fact:
+    dup2_identifier: "{{ dup2.cluster.identifier }}"
+
+- name: Rename dup2 to dup
+  amazon.aws.aurora_dsql_cluster:
+    identifier: "{{ dup2_identifier }}"
+    name: "{{ cluster_name_dup }}"
+  register: rename
+
+- name: Look up the clusters named dup
+  amazon.aws.aurora_dsql_cluster_info:
+    name: "{{ cluster_name_dup }}"
+  register: info
+
+- name: Assert that two different clusters are now named dup
+  ansible.builtin.assert:
+    that:
+      - dup is changed
+      - dup2 is changed
+      - rename is changed
+      - dup_identifier != dup2_identifier
+      - rename.cluster.name == cluster_name_dup
+      - info.clusters | length == 2
+      - info.clusters | map(attribute='identifier') | sort == [dup_identifier, dup2_identifier] | sort
+
+- name: Present by a name two clusters share
+  amazon.aws.aurora_dsql_cluster:
+    name: "{{ cluster_name_dup }}"
+  register: present_result
+  ignore_errors: true
+
+- name: Absent by a name two clusters share
+  amazon.aws.aurora_dsql_cluster:
+    name: "{{ cluster_name_dup }}"
+    state: absent
+    deletion_protection_enabled: false
+  register: absent_result
+  ignore_errors: true
+
+- name: Assert that an ambiguous name fails for both states
+  ansible.builtin.assert:
+    that:
+      - item is failed
+      - item.msg.startswith("Found 2 clusters named " ~ cluster_name_dup)
+      - dup_identifier in item.msg
+      - dup2_identifier in item.msg
+      - '"Set identifier to choose one." in item.msg'
+  loop:
+    - "{{ present_result }}"
+    - "{{ absent_result }}"
+
+- name: Delete both dup clusters by identifier
+  amazon.aws.aurora_dsql_cluster:
+    identifier: "{{ item }}"
+    state: absent
+  loop:
+    - "{{ dup_identifier }}"
+    - "{{ dup2_identifier }}"
+  register: result
+
+- name: Assert that both dup clusters were deleted
+  ansible.builtin.assert:
+    that:
+      - result.results | map(attribute='changed') | list == [true, true]
+      - result.results | map(attribute='cluster') | list == [{}, {}]
