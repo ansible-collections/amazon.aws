@@ -19,6 +19,8 @@ from .errors import AWSErrorHandler
 from .exceptions import AnsibleAWSError
 from .retries import AWSRetry
 from .tagging import ansible_dict_to_boto3_tag_list
+from .tagging import boto3_tag_list_to_ansible_dict
+from .tagging import compare_aws_tags
 from .transformation import AnsibleAWSResource
 from .transformation import AnsibleAWSResourceList
 from .transformation import BotoResource
@@ -371,6 +373,29 @@ def untag_iam_policy(client, arn, tags):
     client.untag_policy(PolicyArn=arn, TagKeys=tags)
 
 
+@IAMErrorHandler.common_error_handler("create service-linked role")
+@AWSRetry.jittered_backoff()
+def create_service_linked_role(client, service_name, description=None, custom_suffix=None):
+    params = {"AWSServiceName": service_name}
+    if description is not None:
+        params["Description"] = description
+    if custom_suffix is not None:
+        params["CustomSuffix"] = custom_suffix
+    return client.create_service_linked_role(**params)["Role"]
+
+
+@IAMErrorHandler.list_error_handler("get service linked role deletion status")
+@AWSRetry.jittered_backoff()
+def get_service_linked_role_deletion_status(client, deletion_task_id):
+    return client.get_service_linked_role_deletion_status(DeletionTaskId=deletion_task_id)
+
+
+@IAMErrorHandler.deletion_error_handler("delete service linked role")
+@AWSRetry.jittered_backoff()
+def delete_service_linked_role(client, role_name):
+    return client.delete_service_linked_role(RoleName=role_name)["DeletionTaskId"]
+
+
 def _validate_iam_name(resource_type, name=None):
     if name is None:
         return None
@@ -481,3 +506,38 @@ def _normalize_iam_roles(roles: BotoResourceList) -> AnsibleAWSResourceList:
     if not roles:
         return roles
     return [normalize_iam_role(r) for r in roles]
+
+
+@IAMErrorHandler.common_error_handler("wait for role creation")
+def wait_iam_exists(client, check_mode, role_name, wait, wait_timeout):
+    if check_mode or not wait or wait_timeout <= 0:
+        return
+
+    delay = min(wait_timeout, 5)
+    max_attempts = max(1, wait_timeout // delay)
+
+    waiter = client.get_waiter("role_exists")
+    waiter.wait(
+        WaiterConfig={"Delay": delay, "MaxAttempts": max_attempts},
+        RoleName=role_name,
+    )
+
+
+@IAMErrorHandler.common_error_handler("set tags for role")
+def update_role_tags(client, check_mode, role_name, new_tags, purge_tags, existing_tags):
+    if new_tags is None:
+        return False
+    existing_tags = boto3_tag_list_to_ansible_dict(existing_tags)
+
+    tags_to_add, tags_to_remove = compare_aws_tags(existing_tags, new_tags, purge_tags=purge_tags)
+    if not tags_to_remove and not tags_to_add:
+        return False
+    if check_mode:
+        return True
+
+    if tags_to_remove:
+        client.untag_role(RoleName=role_name, TagKeys=tags_to_remove, aws_retry=True)
+    if tags_to_add:
+        client.tag_role(RoleName=role_name, Tags=ansible_dict_to_boto3_tag_list(tags_to_add), aws_retry=True)
+
+    return True

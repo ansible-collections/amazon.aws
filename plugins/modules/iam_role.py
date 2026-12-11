@@ -243,32 +243,17 @@ from ansible_collections.amazon.aws.plugins.module_utils.iam import list_iam_ins
 from ansible_collections.amazon.aws.plugins.module_utils.iam import list_iam_role_attached_policies
 from ansible_collections.amazon.aws.plugins.module_utils.iam import normalize_iam_role
 from ansible_collections.amazon.aws.plugins.module_utils.iam import remove_role_from_iam_instance_profile
+from ansible_collections.amazon.aws.plugins.module_utils.iam import update_role_tags
 from ansible_collections.amazon.aws.plugins.module_utils.iam import validate_iam_identifiers
+from ansible_collections.amazon.aws.plugins.module_utils.iam import wait_iam_exists
 from ansible_collections.amazon.aws.plugins.module_utils.modules import AnsibleAWSModule
 from ansible_collections.amazon.aws.plugins.module_utils.policy import compare_policies
 from ansible_collections.amazon.aws.plugins.module_utils.retries import AWSRetry
 from ansible_collections.amazon.aws.plugins.module_utils.tagging import ansible_dict_to_boto3_tag_list
-from ansible_collections.amazon.aws.plugins.module_utils.tagging import boto3_tag_list_to_ansible_dict
-from ansible_collections.amazon.aws.plugins.module_utils.tagging import compare_aws_tags
 
 
 class AnsibleIAMAlreadyExistsError(AnsibleIAMError):
     pass
-
-
-@IAMErrorHandler.common_error_handler("wait for role creation")
-def wait_iam_exists(client, check_mode, role_name, wait, wait_timeout):
-    if check_mode or wait:
-        return
-
-    delay = min(wait_timeout, 5)
-    max_attempts = wait_timeout // delay
-
-    waiter = client.get_waiter("role_exists")
-    waiter.wait(
-        WaiterConfig={"Delay": delay, "MaxAttempts": max_attempts},
-        RoleName=role_name,
-    )
 
 
 def attach_policies(client, check_mode, policies_to_attach, role_name):
@@ -564,26 +549,6 @@ def update_role_path(client, check_mode, role, path):
 
     # Not currently supported by the APIs
     pass
-    return True
-
-
-@IAMErrorHandler.common_error_handler("set tags for role")
-def update_role_tags(client, check_mode, role_name, new_tags, purge_tags, existing_tags):
-    if new_tags is None:
-        return False
-    existing_tags = boto3_tag_list_to_ansible_dict(existing_tags)
-
-    tags_to_add, tags_to_remove = compare_aws_tags(existing_tags, new_tags, purge_tags=purge_tags)
-    if not tags_to_remove and not tags_to_add:
-        return False
-    if check_mode:
-        return True
-
-    if tags_to_remove:
-        client.untag_role(RoleName=role_name, TagKeys=tags_to_remove, aws_retry=True)
-    if tags_to_add:
-        client.tag_role(RoleName=role_name, Tags=ansible_dict_to_boto3_tag_list(tags_to_add), aws_retry=True)
-
     return True
 
 

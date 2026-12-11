@@ -1,0 +1,186 @@
+---
+# Tests for iam_service_linked_role
+#
+# Tests:
+# - Service-linked role creation and deletion
+# - Service-linked role update (description, tags)
+#
+# Required IAM permissions:
+# - iam:CreateServiceLinkedRole
+# - iam:GetRole
+# - iam:ListRoles
+# - iam:TagRole
+# - iam:UntagRole
+# - iam:ListRoleTags
+# - iam:DeleteServiceLinkedRole
+# - iam:GetServiceLinkedRoleDeletionStatus
+
+- name: Run integration tests for iam_service_linked_role
+  module_defaults:
+    group/aws:
+      access_key: "{{ aws_access_key }}"
+      secret_key: "{{ aws_secret_key }}"
+      session_token: "{{ security_token | default(omit) }}"
+      region: "{{ aws_region | default('us-east-1') }}"
+  block:
+    # Test role creation
+    - name: Create service-linked role (check mode)
+      amazon.aws.iam_service_linked_role:
+        service_name: "{{ aws_test_service_name }}"
+        description: "A role linked to the service {{ aws_test_service_name }}"
+      register: create_check_mode
+      check_mode: true
+
+    - name: Assert check mode reports changed without creating the role
+      ansible.builtin.assert:
+        that:
+          - create_check_mode is changed
+          - create_check_mode.iam_service_linked_role == {}
+
+    - name: Create service-linked role with custom suffix
+      amazon.aws.iam_service_linked_role:
+        service_name: "{{ aws_test_service_name }}"
+        custom_suffix: "{{ role_custom_suffix }}"
+      register: create_role
+
+    - name: Assert role creation reports changed and returns role_name
+      ansible.builtin.assert:
+        that:
+          - create_role is changed
+          - '"role_name" in create_role.iam_service_linked_role'
+
+    - name: Save created service-linked role name
+      ansible.builtin.set_fact:
+        service_linked_role_name: "{{ create_role.iam_service_linked_role.role_name }}"
+
+    - name: Create service-linked role with custom suffix (idempotency)
+      amazon.aws.iam_service_linked_role:
+        service_name: "{{ aws_test_service_name }}"
+        custom_suffix: "{{ role_custom_suffix }}"
+      register: create_role_idempotency
+
+    - name: Assert idempotent creation reports no change
+      ansible.builtin.assert:
+        that:
+          - create_role_idempotency is not changed
+          - '"role_name" in create_role_idempotency.iam_service_linked_role'
+          - create_role_idempotency.iam_service_linked_role.role_name == service_linked_role_name
+
+    # Test role deletion
+    - name: Delete service-linked role (check mode)
+      amazon.aws.iam_service_linked_role:
+        state: absent
+        role_name: "{{ service_linked_role_name }}"
+      register: delete_check_mode
+      check_mode: true
+
+    - name: Retrieve service-linked role after check mode deletion
+      amazon.aws.iam_role_info:
+        name: "{{ service_linked_role_name }}"
+      register: role_info
+
+    - name: Assert check mode deletion reports changed without deleting the role
+      ansible.builtin.assert:
+        that:
+          - delete_check_mode is changed
+          - role_info.iam_roles | length > 0
+
+    - name: Delete service-linked role
+      amazon.aws.iam_service_linked_role:
+        state: absent
+        role_name: "{{ service_linked_role_name }}"
+      register: delete_role
+
+    - name: Wait for deleted service-linked role to disappear from AWS
+      amazon.aws.iam_role_info:
+        name: "{{ service_linked_role_name }}"
+      register: role_info
+      retries: 10
+      delay: 2
+      until: role_info.iam_roles | length == 0
+
+    - name: Assert role deletion reports changed and role no longer exists
+      ansible.builtin.assert:
+        that:
+          - delete_role is changed
+          - role_info.iam_roles | length == 0
+
+    - name: Delete service-linked role again (idempotency)
+      amazon.aws.iam_service_linked_role:
+        state: absent
+        role_name: "{{ service_linked_role_name }}"
+      register: delete_role_idempotency
+
+    - name: Assert idempotent deletion reports no change
+      ansible.builtin.assert:
+        that:
+          - delete_role_idempotency is not changed
+
+    # Test role tagging and updates
+    - name: Create service-linked role with tags
+      amazon.aws.iam_service_linked_role:
+        service_name: "{{ aws_test_service_name }}"
+        custom_suffix: "{{ role_custom_suffix }}-tags"
+        tags:
+          TagA: AValue
+      register: create_role_tags
+
+    - name: Save tagged service-linked role name
+      ansible.builtin.set_fact:
+        service_linked_role_name: "{{ create_role_tags.iam_service_linked_role.role_name }}"
+
+    - name: Retrieve service-linked role to verify initial tags
+      amazon.aws.iam_role_info:
+        name: "{{ service_linked_role_name }}"
+      register: role_info
+
+    - name: Assert service-linked role was created with initial tags
+      ansible.builtin.assert:
+        that:
+          - create_role_tags is changed
+          - role_info.iam_roles | length == 1
+          - '"TagA" in role_info.iam_roles.0.tags'
+          - role_info.iam_roles.0.tags.TagA == "AValue"
+
+    - name: Create service-linked role with identical tags (idempotency)
+      amazon.aws.iam_service_linked_role:
+        service_name: "{{ aws_test_service_name }}"
+        custom_suffix: "{{ role_custom_suffix }}-tags"
+        tags:
+          TagA: AValue
+      register: create_role_tags_i
+
+    - name: Assert identical tags report no change
+      ansible.builtin.assert:
+        that:
+          - create_role_tags_i is not changed
+
+    - name: Update service-linked role tags
+      amazon.aws.iam_service_linked_role:
+        service_name: "{{ aws_test_service_name }}"
+        custom_suffix: "{{ role_custom_suffix }}-tags"
+        tags:
+          TagB: BValue
+      register: create_role_tags_b
+
+    - name: Retrieve service-linked role to verify updated tags
+      amazon.aws.iam_role_info:
+        name: "{{ service_linked_role_name }}"
+      register: role_info
+
+    - name: Assert role tags were updated and old tags purged
+      ansible.builtin.assert:
+        that:
+          - create_role_tags_b is changed
+          - role_info.iam_roles | length == 1
+          - '"TagA" not in role_info.iam_roles.0.tags'
+          - '"TagB" in role_info.iam_roles.0.tags'
+          - role_info.iam_roles.0.tags.TagB == "BValue"
+
+  always:
+    - name: Clean up test service-linked role
+      amazon.aws.iam_service_linked_role:
+        state: absent
+        role_name: "{{ service_linked_role_name }}"
+      failed_when: false
+      when: service_linked_role_name is defined
