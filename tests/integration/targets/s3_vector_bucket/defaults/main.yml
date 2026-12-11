@@ -1,0 +1,5 @@
+---
+test_id: "{{ tiny_prefix | lower }}"
+vector_bucket_name: "ansible-test-vb-{{ test_id }}"
+vector_bucket_kms_name: "ansible-test-vbk-{{ test_id }}"
+vector_bucket_kms_alias: "alias/ansible-test-vb-{{ test_id }}"

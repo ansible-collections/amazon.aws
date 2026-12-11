@@ -1,0 +1,19 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "EnableAccountAdministration",
+      "Effect": "Allow",
+      "Principal": {"AWS": "arn:aws:iam::{{ caller.account }}:root"},
+      "Action": "kms:*",
+      "Resource": "*"
+    },
+    {
+      "Sid": "AllowS3VectorsIndexing",
+      "Effect": "Allow",
+      "Principal": {"Service": "indexing.s3vectors.amazonaws.com"},
+      "Action": "kms:Decrypt",
+      "Resource": "*"
+    }
+  ]
+}

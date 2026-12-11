@@ -1,0 +1,483 @@
+---
+- name: S3 Vectors vector bucket integration tests
+  module_defaults:
+    group/aws:
+      access_key: "{{ aws_access_key }}"
+      secret_key: "{{ aws_secret_key }}"
+      session_token: "{{ security_token | default(omit) }}"
+      region: "{{ aws_region }}"
+  vars:
+    ansible_python_interpreter: "{{ botocore_virtualenv_interpreter }}"
+  block:
+    # -------------------------------------------------------
+    # CREATE — check mode, real, rerun
+    # -------------------------------------------------------
+    - name: Create vector bucket (check mode)
+      amazon.aws.s3_vector_bucket:
+        vector_bucket_name: "{{ vector_bucket_name }}"
+        tags:
+          Environment: integration
+          Owner: ansible
+      check_mode: true
+      register: create_check
+
+    - name: Assert check mode would create
+      ansible.builtin.assert:
+        that:
+          - create_check is changed
+          - "'Check mode: would have created' in create_check.msg"
+          - create_check.vector_bucket == {}
+
+    - name: Get vector bucket after check mode
+      amazon.aws.s3_vector_bucket_info:
+        vector_bucket_name: "{{ vector_bucket_name }}"
+      register: info_after_check
+
+    - name: Assert check mode created nothing
+      ansible.builtin.assert:
+        that:
+          - info_after_check is not changed
+          - info_after_check.vector_buckets == []
+
+    - name: Create vector bucket
+      amazon.aws.s3_vector_bucket:
+        vector_bucket_name: "{{ vector_bucket_name }}"
+        tags:
+          Environment: integration
+          Owner: ansible
+      register: create_result
+
+    - name: Assert vector bucket created
+      ansible.builtin.assert:
+        that:
+          - create_result is changed
+          - create_result.vector_bucket.vector_bucket_name == vector_bucket_name
+          - create_result.vector_bucket.vector_bucket_arn is search(vector_bucket_name)
+          - create_result.vector_bucket.creation_time is defined
+          - create_result.vector_bucket.encryption_configuration.sse_type == 'AES256'
+          - "create_result.vector_bucket.tags == {'Environment': 'integration', 'Owner': 'ansible'}"
+
+    - name: Create vector bucket (idempotent)
+      amazon.aws.s3_vector_bucket:
+        vector_bucket_name: "{{ vector_bucket_name }}"
+        tags:
+          Environment: integration
+          Owner: ansible
+      register: create_again
+
+    - name: Assert idempotent
+      ansible.builtin.assert:
+        that:
+          - create_again is not changed
+          - "'already up to date' in create_again.msg"
+          - create_again.vector_bucket.vector_bucket_arn == create_result.vector_bucket.vector_bucket_arn
+
+    - name: Create vector bucket using the name alias and matching default encryption
+      amazon.aws.s3_vector_bucket:
+        name: "{{ vector_bucket_name }}"
+        encryption_configuration:
+          sse_type: AES256
+      register: create_alias
+
+    - name: Assert alias works and tags were left alone
+      ansible.builtin.assert:
+        that:
+          - create_alias is not changed
+          - "'tags' not in create_alias.vector_bucket"
+
+    - name: Rerun on the existing vector bucket (check mode)
+      amazon.aws.s3_vector_bucket:
+        vector_bucket_name: "{{ vector_bucket_name }}"
+        tags:
+          Environment: integration
+          Owner: ansible
+      check_mode: true
+      register: rerun_check
+
+    - name: Assert check mode still returns the existing bucket
+      ansible.builtin.assert:
+        that:
+          - rerun_check is not changed
+          - rerun_check.vector_bucket.vector_bucket_arn == create_result.vector_bucket.vector_bucket_arn
+          - "rerun_check.vector_bucket.tags == {'Environment': 'integration', 'Owner': 'ansible'}"
+
+    # -------------------------------------------------------
+    # TAGS — check mode, real, rerun, purge_tags
+    # -------------------------------------------------------
+    - name: Update tags (check mode)
+      amazon.aws.s3_vector_bucket:
+        vector_bucket_name: "{{ vector_bucket_name }}"
+        tags:
+          Environment: updated
+      check_mode: true
+      register: tags_check
+
+    - name: Assert check mode would update tags
+      ansible.builtin.assert:
+        that:
+          - tags_check is changed
+          - "'Check mode: would have updated tags of S3 vector bucket' in tags_check.msg"
+          - "tags_check.vector_bucket.tags == {'Environment': 'integration', 'Owner': 'ansible'}"
+
+    - name: Update tags with purge
+      amazon.aws.s3_vector_bucket:
+        vector_bucket_name: "{{ vector_bucket_name }}"
+        tags:
+          Environment: updated
+      register: tags_update
+
+    - name: Assert tags replaced
+      ansible.builtin.assert:
+        that:
+          - tags_update is changed
+          - "'tags updated' in tags_update.msg"
+          - "tags_update.vector_bucket.tags == {'Environment': 'updated'}"
+
+    - name: Update tags with purge (idempotent)
+      amazon.aws.s3_vector_bucket:
+        vector_bucket_name: "{{ vector_bucket_name }}"
+        tags:
+          Environment: updated
+      register: tags_again
+
+    - name: Assert tags idempotent
+      ansible.builtin.assert:
+        that:
+          - tags_again is not changed
+          - "'already up to date' in tags_again.msg"
+
+    - name: Add a tag without purging (check mode)
+      amazon.aws.s3_vector_bucket:
+        vector_bucket_name: "{{ vector_bucket_name }}"
+        tags:
+          Team: ml
+        purge_tags: false
+      check_mode: true
+      register: tags_add_check
+
+    - name: Assert check mode would add the tag and changed nothing
+      ansible.builtin.assert:
+        that:
+          - tags_add_check is changed
+          - "'Check mode: would have updated tags of S3 vector bucket' in tags_add_check.msg"
+          - "tags_add_check.vector_bucket.tags == {'Environment': 'updated'}"
+
+    - name: Add a tag without purging
+      amazon.aws.s3_vector_bucket:
+        vector_bucket_name: "{{ vector_bucket_name }}"
+        tags:
+          Team: ml
+        purge_tags: false
+      register: tags_add
+
+    - name: Assert tag added and existing tag kept
+      ansible.builtin.assert:
+        that:
+          - tags_add is changed
+          - "'tags updated' in tags_add.msg"
+          - "tags_add.vector_bucket.tags == {'Environment': 'updated', 'Team': 'ml'}"
+
+    - name: Add a tag without purging (idempotent)
+      amazon.aws.s3_vector_bucket:
+        vector_bucket_name: "{{ vector_bucket_name }}"
+        tags:
+          Team: ml
+        purge_tags: false
+      register: tags_add_again
+
+    - name: Assert non-purging tag update idempotent
+      ansible.builtin.assert:
+        that:
+          - tags_add_again is not changed
+          - "'already up to date' in tags_add_again.msg"
+          - "tags_add_again.vector_bucket.tags == {'Environment': 'updated', 'Team': 'ml'}"
+
+    # -------------------------------------------------------
+    # FAILURE PATHS
+    # -------------------------------------------------------
+    - name: Create vector bucket with an invalid name
+      amazon.aws.s3_vector_bucket:
+        vector_bucket_name: "Invalid_Name"
+      register: invalid_name
+      ignore_errors: true
+
+    - name: Assert invalid name fails
+      ansible.builtin.assert:
+        that:
+          - invalid_name is failed
+          - invalid_name.msg is search('Invalid_Name')
+
+    - name: Use a KMS key ARN with AES256 (check mode)
+      amazon.aws.s3_vector_bucket:
+        vector_bucket_name: "{{ vector_bucket_kms_name }}"
+        encryption_configuration:
+          sse_type: AES256
+          kms_key_arn: "arn:aws:kms:us-east-1:123456789012:key/00000000-0000-0000-0000-000000000000"
+      check_mode: true
+      register: kms_with_aes_check
+      ignore_errors: true
+
+    - name: Assert check mode rejects kms_key_arn with AES256
+      ansible.builtin.assert:
+        that:
+          - kms_with_aes_check is failed
+          - "'can only be used with sse_type=aws:kms' in kms_with_aes_check.msg"
+
+    - name: Use a KMS key ARN with AES256
+      amazon.aws.s3_vector_bucket:
+        vector_bucket_name: "{{ vector_bucket_kms_name }}"
+        encryption_configuration:
+          sse_type: AES256
+          kms_key_arn: "arn:aws:kms:us-east-1:123456789012:key/00000000-0000-0000-0000-000000000000"
+      register: kms_with_aes
+      ignore_errors: true
+
+    - name: Check the rejected AES256 bucket was not created
+      amazon.aws.s3_vector_bucket_info:
+        vector_bucket_name: "{{ vector_bucket_kms_name }}"
+      register: kms_with_aes_info
+
+    - name: Assert kms_key_arn with AES256 fails and nothing was created
+      ansible.builtin.assert:
+        that:
+          - kms_with_aes is failed
+          - "'can only be used with sse_type=aws:kms' in kms_with_aes.msg"
+          - kms_with_aes_info.vector_buckets == []
+
+    - name: Use aws:kms without a KMS key ARN
+      amazon.aws.s3_vector_bucket:
+        vector_bucket_name: "{{ vector_bucket_kms_name }}"
+        encryption_configuration:
+          sse_type: aws:kms
+      register: kms_without_arn
+      ignore_errors: true
+
+    - name: Assert aws:kms without kms_key_arn fails
+      ansible.builtin.assert:
+        that:
+          - kms_without_arn is failed
+          - "'kms_key_arn' in kms_without_arn.msg"
+
+    - name: Change encryption of an existing vector bucket
+      amazon.aws.s3_vector_bucket:
+        vector_bucket_name: "{{ vector_bucket_name }}"
+        encryption_configuration:
+          sse_type: aws:kms
+          kms_key_arn: "arn:aws:kms:us-east-1:123456789012:key/00000000-0000-0000-0000-000000000000"
+      register: change_encryption
+      ignore_errors: true
+
+    - name: Assert encryption change is rejected
+      ansible.builtin.assert:
+        that:
+          - change_encryption is failed
+          - "'cannot be changed after creation' in change_encryption.msg"
+
+    # -------------------------------------------------------
+    # SSE-KMS
+    # -------------------------------------------------------
+    - name: Get caller identity
+      amazon.aws.aws_caller_info:
+      register: caller
+
+    - name: Create KMS key for the vector bucket
+      amazon.aws.kms_key:
+        alias: "{{ vector_bucket_kms_alias }}"
+        description: "Ansible integration test key for S3 Vectors"
+        enabled: true
+        policy: "{{ lookup('template', 'kms_key_policy.json.j2') }}"
+      register: kms_key
+
+    - name: Create SSE-KMS vector bucket (check mode)
+      amazon.aws.s3_vector_bucket:
+        vector_bucket_name: "{{ vector_bucket_kms_name }}"
+        encryption_configuration:
+          sse_type: aws:kms
+          kms_key_arn: "{{ kms_key.key_arn }}"
+      check_mode: true
+      register: kms_create_check
+
+    - name: Get SSE-KMS vector bucket after check mode
+      amazon.aws.s3_vector_bucket_info:
+        vector_bucket_name: "{{ vector_bucket_kms_name }}"
+      register: kms_info_after_check
+
+    - name: Assert check mode would create and created nothing
+      ansible.builtin.assert:
+        that:
+          - kms_create_check is changed
+          - "'Check mode: would have created' in kms_create_check.msg"
+          - kms_create_check.vector_bucket == {}
+          - kms_info_after_check.vector_buckets == []
+
+    - name: Create SSE-KMS vector bucket
+      amazon.aws.s3_vector_bucket:
+        vector_bucket_name: "{{ vector_bucket_kms_name }}"
+        encryption_configuration:
+          sse_type: aws:kms
+          kms_key_arn: "{{ kms_key.key_arn }}"
+      register: kms_create
+
+    - name: Assert SSE-KMS vector bucket created
+      ansible.builtin.assert:
+        that:
+          - kms_create is changed
+          - "'created' in kms_create.msg"
+          - kms_create.vector_bucket.encryption_configuration.sse_type == 'aws:kms'
+          - kms_create.vector_bucket.encryption_configuration.kms_key_arn == kms_key.key_arn
+
+    - name: Create SSE-KMS vector bucket (idempotent)
+      amazon.aws.s3_vector_bucket:
+        vector_bucket_name: "{{ vector_bucket_kms_name }}"
+        encryption_configuration:
+          sse_type: aws:kms
+          kms_key_arn: "{{ kms_key.key_arn }}"
+      register: kms_again
+
+    - name: Assert SSE-KMS idempotent
+      ansible.builtin.assert:
+        that:
+          - kms_again is not changed
+          - "'already up to date' in kms_again.msg"
+
+    # -------------------------------------------------------
+    # INFO
+    # -------------------------------------------------------
+    - name: Get vector bucket by name
+      amazon.aws.s3_vector_bucket_info:
+        vector_bucket_name: "{{ vector_bucket_name }}"
+      register: info_by_name
+
+    - name: Assert info by name
+      ansible.builtin.assert:
+        that:
+          - info_by_name is not changed
+          - info_by_name.vector_buckets | length == 1
+          - info_by_name.vector_buckets[0].vector_bucket_arn == create_result.vector_bucket.vector_bucket_arn
+          - info_by_name.vector_buckets[0].encryption_configuration.sse_type == 'AES256'
+          - "info_by_name.vector_buckets[0].tags == {'Environment': 'updated', 'Team': 'ml'}"
+
+    - name: List vector buckets by prefix (check mode)
+      amazon.aws.s3_vector_bucket_info:
+        name_prefix: "ansible-test-vb-{{ test_id }}"
+      check_mode: true
+      register: info_by_prefix
+
+    - name: Assert info by prefix returns only the matching bucket
+      ansible.builtin.assert:
+        that:
+          - info_by_prefix is not changed
+          - info_by_prefix.vector_buckets | length == 1
+          - info_by_prefix.vector_buckets[0].vector_bucket_name == vector_bucket_name
+          - vector_bucket_kms_name not in (info_by_prefix.vector_buckets | map(attribute='vector_bucket_name'))
+          - info_by_prefix.vector_buckets | map(attribute='vector_bucket_name') | select('match', '^ansible-test-vb-' ~ test_id) | list | length == info_by_prefix.vector_buckets | length
+
+    - name: List vector buckets with a broader prefix
+      amazon.aws.s3_vector_bucket_info:
+        name_prefix: "ansible-test-vb"
+      register: info_by_broad_prefix
+
+    - name: Assert broader prefix returns both test buckets
+      ansible.builtin.assert:
+        that:
+          - vector_bucket_name in (info_by_broad_prefix.vector_buckets | map(attribute='vector_bucket_name'))
+          - vector_bucket_kms_name in (info_by_broad_prefix.vector_buckets | map(attribute='vector_bucket_name'))
+
+    - name: Get a vector bucket with an empty name
+      amazon.aws.s3_vector_bucket_info:
+        vector_bucket_name: ""
+      register: info_empty_name
+      ignore_errors: true
+
+    - name: Assert an empty name fails instead of listing all buckets
+      ansible.builtin.assert:
+        that:
+          - info_empty_name is failed
+          - info_empty_name.vector_buckets is not defined
+
+    # -------------------------------------------------------
+    # DELETE — check mode, real, rerun
+    # -------------------------------------------------------
+    - name: Delete vector bucket (check mode)
+      amazon.aws.s3_vector_bucket:
+        vector_bucket_name: "{{ vector_bucket_name }}"
+        state: absent
+      check_mode: true
+      register: delete_check
+
+    - name: Assert check mode would delete
+      ansible.builtin.assert:
+        that:
+          - delete_check is changed
+          - "'Check mode: would have deleted' in delete_check.msg"
+
+    - name: Delete vector bucket
+      amazon.aws.s3_vector_bucket:
+        vector_bucket_name: "{{ vector_bucket_name }}"
+        state: absent
+      register: delete_result
+
+    - name: Assert vector bucket deleted
+      ansible.builtin.assert:
+        that:
+          - delete_result is changed
+          - "'deleted' in delete_result.msg"
+          - delete_result.vector_bucket == {}
+
+    - name: Delete vector bucket (idempotent)
+      amazon.aws.s3_vector_bucket:
+        vector_bucket_name: "{{ vector_bucket_name }}"
+        state: absent
+      register: delete_again
+
+    - name: Assert delete idempotent
+      ansible.builtin.assert:
+        that:
+          - delete_again is not changed
+          - "'does not exist' in delete_again.msg"
+          - delete_again.vector_bucket == {}
+
+    - name: Delete vector bucket that does not exist (check mode)
+      amazon.aws.s3_vector_bucket:
+        vector_bucket_name: "{{ vector_bucket_name }}"
+        state: absent
+      check_mode: true
+      register: delete_again_check
+
+    - name: Assert absent check mode is not changed
+      ansible.builtin.assert:
+        that:
+          - delete_again_check is not changed
+          - "'does not exist' in delete_again_check.msg"
+          - delete_again_check.vector_bucket == {}
+
+    - name: Get deleted vector bucket
+      amazon.aws.s3_vector_bucket_info:
+        vector_bucket_name: "{{ vector_bucket_name }}"
+      register: info_deleted
+
+    - name: Assert info returns an empty list for the deleted bucket
+      ansible.builtin.assert:
+        that:
+          - info_deleted is not failed
+          - info_deleted.vector_buckets == []
+
+  always:
+    - name: Delete vector bucket
+      amazon.aws.s3_vector_bucket:
+        vector_bucket_name: "{{ vector_bucket_name }}"
+        state: absent
+      ignore_errors: true
+
+    - name: Delete SSE-KMS vector bucket
+      amazon.aws.s3_vector_bucket:
+        vector_bucket_name: "{{ vector_bucket_kms_name }}"
+        state: absent
+      ignore_errors: true
+
+    - name: Delete KMS key
+      amazon.aws.kms_key:
+        alias: "{{ vector_bucket_kms_alias }}"
+        state: absent
+        pending_window: 7
+      ignore_errors: true
