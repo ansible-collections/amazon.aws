@@ -72,6 +72,8 @@ class TestChangingClusterOptions:
             ({"StorageType": "10B", "DeletionProtection": True}, {"StorageType": "10B", "DeletionProtection": True}),
             ({"DeletionProtection": True}, {"DeletionProtection": True}),
             ({"DeletionProtection": False}, {}),
+            ({"DBSubnetGroupName": "subnet-group-1"}, {}),
+            ({"DBSubnetGroupName": "subnet-group-2"}, {"DBSubnetGroupName": "subnet-group-2"}),
             ({"Domain": "domain-2"}, {"Domain": "domain-2"}),
             ({"Domain": "domain-1", "DomainIAMRoleName": "ansible-test-units-001"}, {}),
             (
@@ -99,6 +101,7 @@ class TestChangingClusterOptions:
         current_cluster = {
             "DBClusterIdentifier": db_cluster_id,
             "DeletionProtection": False,
+            "DBSubnetGroup": "subnet-group-1",
             "DomainMemberships": [
                 {
                     "Domain": "domain-1",
