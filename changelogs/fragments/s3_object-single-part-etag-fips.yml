@@ -1,0 +1,3 @@
+---
+bugfixes:
+  - s3_object - fix single-part ETag comparisons for local files on systems where Python permits MD5 only with ``usedforsecurity=False``.
