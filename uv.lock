@@ -36,7 +36,7 @@ dev = [
 ]
 matrix = [
     { name = "tox-ansible", specifier = "==26.11.1" },
-    { name = "tox-uv-bare", specifier = "==1.37.9" },
+    { name = "tox-uv-bare", specifier = "==1.38.0" },
 ]
 ruff = [{ name = "ruff", specifier = "==0.16.10" }]
 
@@ -327,15 +327,15 @@ wheels = [
 
 [[package]]
 name = "tox-uv-bare"
-version = "1.37.9"
+version = "1.38.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "packaging" },
     { name = "tox" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/8a/d3/43985230bef3a49720fd2591dd3fe72ef7ca9ff1dab538bce29af4e9223f/tox_uv_bare-1.37.9.tar.gz", hash = "sha256:ea95c452c8b6db9e1e1015aa5daea6c182e9dff67484436f2e66e7db0cbbfebc", size = 40996, upload-time = "2026-11-18T01:41:18.165Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/4a/b2/4d3fc5d92a01709b9ec81a5a8067949e1741255fa62bc670401a14f6a255/tox_uv_bare-1.38.0.tar.gz", hash = "sha256:e355c15ed8d6ddffefa171f381b3e16481f494ab84c365d4676cd60ac2033e33", size = 43655, upload-time = "2026-12-09T02:23:50.734Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/12/59/df40cf652996a048c2b93db816d754e7a5f94e34844143e0a14549f3eebc/tox_uv_bare-1.37.9-py3-none-any.whl", hash = "sha256:49fa9f73999b03f9b0baa3f484d1b03e8eef3ea2682a1927fb928c3a9f0aa468", size = 82843, upload-time = "2026-11-18T01:41:16.424Z" },
+    { url = "https://files.pythonhosted.org/packages/9f/7d/497309a3ed078efff24920a3d0d603ad1bdd691721aad9a83a7772e7b1bd/tox_uv_bare-1.38.0-py3-none-any.whl", hash = "sha256:ba166b3ca7f98a7ecda3c9d774b8b4b72db0d72bbec10e33266ca1d0cdea2957", size = 84392, upload-time = "2026-12-09T02:23:49.475Z" },
 ]
 
 [[package]]

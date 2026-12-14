@@ -14,7 +14,9 @@ description:
     has the appropriate permissions to read the secret.
   - Lookup is based on the secret's I(Name) value.
   - Optional parameters can be passed into this lookup; O(version_id) and O(version_stage).
-  - Prior to release 6.0.0 this module was known as C(aws_ssm), the usage remains the same.
+  - Prior to release 6.0.0 this plugin was known as C(aws_secret), the usage remains the same.
+  - This is a lookup plugin. To create, update or delete secrets use the M(community.aws.secretsmanager_secret) module,
+    which is provided by the C(community.aws) collection.
 
 options:
   _terms:
@@ -79,32 +81,32 @@ extends_documentation_fragment:
 
 EXAMPLES = r"""
 - name: Lookup secretsmanager secret in the current region
-  ansible.builtin.debug: msg="{{ lookup('amazon.aws.aws_secret', '/path/to/secrets', bypath=true) }}"
+  ansible.builtin.debug: msg="{{ lookup('amazon.aws.secretsmanager_secret', '/path/to/secrets', bypath=true) }}"
 
-- name: Create RDS instance with aws_secret lookup for password param
+- name: Create RDS instance with secretsmanager_secret lookup for password param
   amazon.aws.rds_instance:
     state: present
     db_instance_identifier: app-db
     engine: mysql
     instance_type: db.m1.small
     username: dbadmin
-    password: "{{ lookup('amazon.aws.aws_secret', 'DbSecret') }}"
+    password: "{{ lookup('amazon.aws.secretsmanager_secret', 'DbSecret') }}"
     tags:
       Environment: staging
 
 - name: Skip if secret does not exist
-  ansible.builtin.debug: msg="{{ lookup('amazon.aws.aws_secret', 'secret-not-exist', on_missing='skip')}}"
+  ansible.builtin.debug: msg="{{ lookup('amazon.aws.secretsmanager_secret', 'secret-not-exist', on_missing='skip')}}"
 
 - name: Warn if access to the secret is denied
-  ansible.builtin.debug: msg="{{ lookup('amazon.aws.aws_secret', 'secret-denied', on_denied='warn')}}"
+  ansible.builtin.debug: msg="{{ lookup('amazon.aws.secretsmanager_secret', 'secret-denied', on_denied='warn')}}"
 
 - name: Lookup secretsmanager secret in the current region using the nested feature
-  ansible.builtin.debug: msg="{{ lookup('amazon.aws.aws_secret', 'secrets.environments.production.password', nested=true) }}"
+  ansible.builtin.debug: msg="{{ lookup('amazon.aws.secretsmanager_secret', 'secrets.environments.production.password', nested=true) }}"
   # The secret can be queried using the following syntax: `aws_secret_object_name.key1.key2.key3`.
   # If an object is of the form `{"key1":{"key2":{"key3":1}}}` the query would return the value `1`.
 - name: Lookup secretsmanager secret in a specific region using specified region and aws profile using nested feature
   ansible.builtin.debug: >
-   msg="{{ lookup('amazon.aws.aws_secret', 'secrets.environments.production.password', region=region, profile=aws_profile,
+   msg="{{ lookup('amazon.aws.secretsmanager_secret', 'secrets.environments.production.password', region=region, profile=aws_profile,
    access_key=aws_access_key, secret_key=aws_secret_key, nested=true) }}"
   # The secret can be queried using the following syntax: `aws_secret_object_name.key1.key2.key3`.
   # If an object is of the form `{"key1":{"key2":{"key3":1}}}` the query would return the value `1`.

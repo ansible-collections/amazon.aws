@@ -25,11 +25,18 @@ ruff = [
 # .github/actions/tox-ansible-matrix/README.md.
 matrix = [
     "tox-ansible==26.11.1",
-    "tox-uv-bare==1.37.9",
+    "tox-uv-bare==1.38.0",
 ]
 
 [tool.uv]
 package = false
+
+[tool.uv.pip]
+# Keep ansible-core out of compiled test lockfiles.
+# Core is installed separately via tox-ansible matrix env.
+no-emit-package = [
+    "ansible-core",
+]
 
 # tox config (incl. the tox-ansible `requires` pin) lives in tox.ini, which is the
 # active config source and takes precedence over pyproject's [tool.tox]. tox-ansible
