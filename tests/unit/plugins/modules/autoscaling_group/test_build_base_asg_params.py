@@ -132,6 +132,7 @@ class TestBuildBaseAsgParams:
             default_cooldown=600,
             termination_policies=["OldestLaunchConfiguration", "ClosestToNextInstanceHour"],
             protected_from_scale_in=True,
+            capacity_rebalance=True,
             vpc_zone_identifier="subnet-123,subnet-456,subnet-789",
             availability_zones=["eu-west-1a", "eu-west-1b", "eu-west-1c"],
             max_instance_lifetime=2592000,
@@ -146,6 +147,7 @@ class TestBuildBaseAsgParams:
         assert result["DefaultCooldown"] == 600
         assert result["TerminationPolicies"] == ["OldestLaunchConfiguration", "ClosestToNextInstanceHour"]
         assert result["NewInstancesProtectedFromScaleIn"] is True
+        assert result["CapacityRebalance"] is True
         assert result["VPCZoneIdentifier"] == "subnet-123,subnet-456,subnet-789"
         assert result["AvailabilityZones"] == ["eu-west-1a", "eu-west-1b", "eu-west-1c"]
         assert result["MaxInstanceLifetime"] == 2592000
@@ -165,6 +167,57 @@ class TestBuildBaseAsgParams:
         )
 
         assert result["NewInstancesProtectedFromScaleIn"] is True
+
+    def test_capacity_rebalance_true(self):
+        """Test with capacity_rebalance set to True"""
+        result = asg_module.build_base_asg_params(
+            group_name="test-asg",
+            min_size=1,
+            max_size=10,
+            desired_capacity=5,
+            health_check_period=300,
+            health_check_type="EC2",
+            default_cooldown=300,
+            termination_policies=["Default"],
+            protected_from_scale_in=False,
+            capacity_rebalance=True,
+        )
+
+        assert result["CapacityRebalance"] is True
+
+    def test_capacity_rebalance_false(self):
+        """Test that capacity_rebalance=False is passed through rather than dropped"""
+        result = asg_module.build_base_asg_params(
+            group_name="test-asg",
+            min_size=1,
+            max_size=10,
+            desired_capacity=5,
+            health_check_period=300,
+            health_check_type="EC2",
+            default_cooldown=300,
+            termination_policies=["Default"],
+            protected_from_scale_in=False,
+            capacity_rebalance=False,
+        )
+
+        assert result["CapacityRebalance"] is False
+
+    def test_without_capacity_rebalance(self):
+        """Test that CapacityRebalance is not included when None"""
+        result = asg_module.build_base_asg_params(
+            group_name="test-asg",
+            min_size=1,
+            max_size=10,
+            desired_capacity=5,
+            health_check_period=300,
+            health_check_type="EC2",
+            default_cooldown=300,
+            termination_policies=["Default"],
+            protected_from_scale_in=False,
+            capacity_rebalance=None,
+        )
+
+        assert "CapacityRebalance" not in result
 
     def test_multiple_termination_policies(self):
         """Test with multiple termination policies"""

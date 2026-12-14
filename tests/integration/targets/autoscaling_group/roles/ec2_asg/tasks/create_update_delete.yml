@@ -52,6 +52,7 @@
     - ansible.builtin.assert:
         that:
           - output.viable_instances == 1
+          - output.capacity_rebalance == false
 
     - name: Enable metrics collection - check_mode
       amazon.aws.autoscaling_group:
@@ -259,6 +260,82 @@
       ansible.builtin.assert:
         that:
           - "'max_instance_lifetime' not in output or not output.max_instance_lifetime"
+
+    # ============================================================
+
+    # Test capacity_rebalance option
+    - name: Enable asg capacity_rebalance - check_mode
+      amazon.aws.autoscaling_group:
+        name: "{{ resource_prefix }}-asg"
+        launch_config_name: "{{ resource_prefix }}-lc"
+        capacity_rebalance: true
+      register: output
+      check_mode: true
+    - name: Ensure check_mode reports a change without updating the ASG
+      ansible.builtin.assert:
+        that:
+          - output is changed
+          - output is not failed
+          - '"autoscaling:UpdateAutoScalingGroup" not in output.resource_actions'
+
+    - name: Enable asg capacity_rebalance
+      amazon.aws.autoscaling_group:
+        name: "{{ resource_prefix }}-asg"
+        launch_config_name: "{{ resource_prefix }}-lc"
+        capacity_rebalance: true
+      register: output
+    - name: Ensure capacity_rebalance is enabled
+      ansible.builtin.assert:
+        that:
+          - output is changed
+          - output.capacity_rebalance == true
+
+    - name: Enable asg capacity_rebalance (idempotency)
+      amazon.aws.autoscaling_group:
+        name: "{{ resource_prefix }}-asg"
+        launch_config_name: "{{ resource_prefix }}-lc"
+        capacity_rebalance: true
+      register: output
+    - name: Ensure capacity_rebalance is still enabled and nothing changed
+      ansible.builtin.assert:
+        that:
+          - output is not changed
+          - output.capacity_rebalance == true
+
+    - name: Run without capacity_rebalance
+      amazon.aws.autoscaling_group:
+        name: "{{ resource_prefix }}-asg"
+        launch_config_name: "{{ resource_prefix }}-lc"
+      register: output
+    - name: Ensure capacity_rebalance not affected by defaults
+      ansible.builtin.assert:
+        that:
+          - output is not changed
+          - output.capacity_rebalance == true
+
+    - name: Disable asg capacity_rebalance
+      amazon.aws.autoscaling_group:
+        name: "{{ resource_prefix }}-asg"
+        launch_config_name: "{{ resource_prefix }}-lc"
+        capacity_rebalance: false
+      register: output
+    - name: Ensure capacity_rebalance is disabled
+      ansible.builtin.assert:
+        that:
+          - output is changed
+          - output.capacity_rebalance == false
+
+    - name: Disable asg capacity_rebalance (idempotency)
+      amazon.aws.autoscaling_group:
+        name: "{{ resource_prefix }}-asg"
+        launch_config_name: "{{ resource_prefix }}-lc"
+        capacity_rebalance: false
+      register: output
+    - name: Ensure capacity_rebalance is still disabled and nothing changed
+      ansible.builtin.assert:
+        that:
+          - output is not changed
+          - output.capacity_rebalance == false
 
     # ============================================================
 
