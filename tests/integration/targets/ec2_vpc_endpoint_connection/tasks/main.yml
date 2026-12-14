@@ -149,7 +149,7 @@
         service_id: "{{ endpoint_service_id }}"
         vpc_endpoint_ids:
           - "{{ consumer_endpoint.result.vpc_endpoint_id }}"
-        state: accepted
+        action: accept
       check_mode: true
       register: accept_check
 
@@ -173,12 +173,11 @@
         service_id: "{{ endpoint_service_id }}"
         vpc_endpoint_ids:
           - "{{ consumer_endpoint.result.vpc_endpoint_id }}"
-        state: accepted
+        action: accept
+        # Right after creation the endpoint can report "still provisioning";
+        # wait retries the transient failures until the connection can be accepted.
+        wait: true
       register: accept
-      # Right after creation the endpoint can report "still provisioning"; retry until ready.
-      until: accept is succeeded
-      retries: 20
-      delay: 15
 
     - name: Assert the accept was reported as changed
       ansible.builtin.assert:
@@ -192,7 +191,7 @@
         service_id: "{{ endpoint_service_id }}"
         vpc_endpoint_ids:
           - "{{ consumer_endpoint.result.vpc_endpoint_id }}"
-        state: accepted
+        action: accept
       register: accept_idem
 
     - name: Assert the second accept is idempotent
@@ -208,7 +207,7 @@
         service_id: "{{ endpoint_service_id }}"
         vpc_endpoint_ids:
           - "{{ consumer_endpoint.result.vpc_endpoint_id }}"
-        state: rejected
+        action: reject
       check_mode: true
       register: reject_check
 
@@ -235,11 +234,9 @@
         service_id: "{{ endpoint_service_id }}"
         vpc_endpoint_ids:
           - "{{ consumer_endpoint.result.vpc_endpoint_id }}"
-        state: rejected
+        action: reject
+        wait: true
       register: reject
-      until: reject is succeeded
-      retries: 20
-      delay: 15
 
     - name: Assert the reject was reported as changed
       ansible.builtin.assert:
@@ -253,7 +250,7 @@
         service_id: "{{ endpoint_service_id }}"
         vpc_endpoint_ids:
           - "{{ consumer_endpoint.result.vpc_endpoint_id }}"
-        state: rejected
+        action: reject
       register: reject_idem
 
     - name: Assert the second reject is idempotent
