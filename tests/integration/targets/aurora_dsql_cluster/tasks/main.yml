@@ -1,0 +1,58 @@
+---
+- name: Integration tests for aurora_dsql_cluster
+  module_defaults:
+    group/aws:
+      access_key: "{{ aws_access_key }}"
+      secret_key: "{{ aws_secret_key }}"
+      session_token: "{{ security_token | default(omit) }}"
+      region: "{{ aws_region }}"
+  block:
+    - name: Run validation failure scenarios
+      ansible.builtin.include_tasks: validation.yml
+
+    - name: Run create and lookup scenarios
+      ansible.builtin.include_tasks: create.yml
+
+    - name: Run tagging and rename scenarios
+      ansible.builtin.include_tasks: tags.yml
+
+    - name: Run KMS encryption scenarios
+      ansible.builtin.include_tasks: kms.yml
+
+    - name: Run delete scenarios
+      ansible.builtin.include_tasks: delete.yml
+
+    - name: Run duplicate name scenarios
+      ansible.builtin.include_tasks: duplicates.yml
+
+    - name: Run wait false scenarios
+      ansible.builtin.include_tasks: nowait.yml
+
+  always:
+    - name: Delete every cluster created, by identifier
+      amazon.aws.aurora_dsql_cluster:
+        identifier: "{{ item }}"
+        state: absent
+        deletion_protection_enabled: false
+      loop: "{{ [nowait_identifier | default(''), dup2_identifier | default(''), dup_identifier | default(''), main_identifier | default('')] | select | list }}"
+      ignore_errors: true
+
+    - name: Delete every cluster created, by name
+      amazon.aws.aurora_dsql_cluster:
+        name: "{{ item }}"
+        state: absent
+        deletion_protection_enabled: false
+      loop:
+        - "{{ cluster_name_nowait }}"
+        - "{{ cluster_name_dup2 }}"
+        - "{{ cluster_name_dup }}"
+        - "{{ cluster_name_renamed }}"
+        - "{{ cluster_name_main }}"
+      ignore_errors: true
+
+    - name: Delete the KMS key
+      amazon.aws.kms_key:
+        alias: "{{ kms_key_alias }}"
+        state: absent
+        pending_window: 7
+      ignore_errors: true

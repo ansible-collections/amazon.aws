@@ -1,0 +1,52 @@
+---
+# Scenarios 1-3: invalid input fails before any API call
+- name: Neither name nor identifier
+  amazon.aws.aurora_dsql_cluster:
+    state: present
+  register: result
+  ignore_errors: true
+
+- name: Assert that name or identifier is required
+  ansible.builtin.assert:
+    that:
+      - result is failed
+      - '"name" in result.msg'
+      - '"identifier" in result.msg'
+
+- name: Tags contain the Name key
+  amazon.aws.aurora_dsql_cluster:
+    name: "{{ cluster_name_main }}"
+    tags:
+      Name: not-allowed
+  register: result
+  ignore_errors: true
+
+- name: Assert that the Name tag is rejected
+  ansible.builtin.assert:
+    that:
+      - result is failed
+      - result.msg == "Use the name option to set the Name tag, not tags."
+
+- name: KMS key given as an alias
+  amazon.aws.aurora_dsql_cluster:
+    name: "{{ cluster_name_main }}"
+    kms_encryption_key: alias/aws/dsql
+  register: result
+  ignore_errors: true
+
+- name: Assert that a KMS alias is rejected
+  ansible.builtin.assert:
+    that:
+      - result is failed
+      - '"KMS key ARN" in result.msg'
+      - '"AWS_OWNED_KMS_KEY" in result.msg'
+
+- name: Assert that no cluster was created by the failed calls
+  amazon.aws.aurora_dsql_cluster_info:
+    name: "{{ cluster_name_main }}"
+  register: result
+
+- name: Assert that no cluster is named main
+  ansible.builtin.assert:
+    that:
+      - result.clusters == []

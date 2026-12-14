@@ -1,0 +1,377 @@
+---
+# Multi-Region clusters are not supported in the CI AWS account; run locally with --allow-disabled
+- name: Integration tests for aurora_dsql_cluster multi-Region peering
+  module_defaults:
+    group/aws:
+      access_key: "{{ aws_access_key }}"
+      secret_key: "{{ aws_secret_key }}"
+      session_token: "{{ security_token | default(omit) }}"
+      region: "{{ aws_region }}"
+  block:
+    - name: Assert that the three Regions are distinct and support multi-Region clusters
+      ansible.builtin.assert:
+        that:
+          - "[aws_region, dsql_peer_region, dsql_witness_region] | unique | length == 3"
+          - aws_region in dsql_multi_region_regions
+          - dsql_peer_region in dsql_multi_region_regions
+          - dsql_witness_region in dsql_multi_region_regions
+          - dsql_other_witness_region not in [aws_region, dsql_peer_region, dsql_witness_region]
+
+    # Scenario 1: cluster A with a witness Region
+    - name: Create cluster A - check mode
+      amazon.aws.aurora_dsql_cluster:
+        name: "{{ cluster_name }}"
+        deletion_protection_enabled: false
+        multi_region_properties:
+          witness_region: "{{ dsql_witness_region }}"
+      check_mode: true
+      register: result
+
+    - name: Assert that check mode would have created cluster A
+      ansible.builtin.assert:
+        that:
+          - result is changed
+          - 'result.msg == "Check mode: would have created a cluster."'
+
+    - name: Create cluster A
+      amazon.aws.aurora_dsql_cluster:
+        name: "{{ cluster_name }}"
+        deletion_protection_enabled: false
+        multi_region_properties:
+          witness_region: "{{ dsql_witness_region }}"
+      register: result
+
+    - name: Record cluster A
+      ansible.builtin.set_fact:
+        a_identifier: "{{ result.cluster.identifier }}"
+        a_arn: "{{ result.cluster.arn }}"
+
+    - name: Assert that cluster A waits for peering
+      ansible.builtin.assert:
+        that:
+          - result is changed
+          - result.cluster.status == "PENDING_SETUP"
+          - result.cluster.multi_region_properties.witness_region == dsql_witness_region
+
+    - name: Create cluster A again
+      amazon.aws.aurora_dsql_cluster:
+        name: "{{ cluster_name }}"
+        deletion_protection_enabled: false
+        multi_region_properties:
+          witness_region: "{{ dsql_witness_region }}"
+      register: result
+
+    - name: Assert that creating cluster A again changed nothing
+      ansible.builtin.assert:
+        that:
+          - result is not changed
+          - result.cluster.identifier == a_identifier
+
+    # Scenario 2: cluster B in the peer Region, peered with A
+    - name: Create cluster B - check mode
+      amazon.aws.aurora_dsql_cluster:
+        region: "{{ dsql_peer_region }}"
+        name: "{{ cluster_name }}"
+        deletion_protection_enabled: false
+        multi_region_properties:
+          witness_region: "{{ dsql_witness_region }}"
+          clusters:
+            - "{{ a_arn }}"
+      check_mode: true
+      register: result
+
+    - name: Assert that check mode would have created cluster B
+      ansible.builtin.assert:
+        that:
+          - result is changed
+          - 'result.msg == "Check mode: would have created a cluster."'
+
+    - name: Create cluster B
+      amazon.aws.aurora_dsql_cluster:
+        region: "{{ dsql_peer_region }}"
+        name: "{{ cluster_name }}"
+        deletion_protection_enabled: false
+        multi_region_properties:
+          witness_region: "{{ dsql_witness_region }}"
+          clusters:
+            - "{{ a_arn }}"
+      register: result
+
+    - name: Record cluster B
+      ansible.builtin.set_fact:
+        b_identifier: "{{ result.cluster.identifier }}"
+        b_arn: "{{ result.cluster.arn }}"
+
+    - name: Assert that cluster B was created
+      ansible.builtin.assert:
+        that:
+          - result is changed
+          - result.cluster.status == "PENDING_SETUP"
+          - b_arn != a_arn
+
+    - name: Create cluster B again
+      amazon.aws.aurora_dsql_cluster:
+        region: "{{ dsql_peer_region }}"
+        name: "{{ cluster_name }}"
+        deletion_protection_enabled: false
+        multi_region_properties:
+          witness_region: "{{ dsql_witness_region }}"
+          clusters:
+            - "{{ a_arn }}"
+      register: result
+
+    - name: Assert that creating cluster B again changed nothing
+      ansible.builtin.assert:
+        that:
+          - result is not changed
+          - result.cluster.identifier == b_identifier
+
+    # Scenario 3: peer A with B
+    - name: Peer cluster A with B - check mode
+      amazon.aws.aurora_dsql_cluster:
+        name: "{{ cluster_name }}"
+        multi_region_properties:
+          clusters:
+            - "{{ b_arn }}"
+      check_mode: true
+      register: result
+
+    - name: Assert that check mode would have peered cluster A
+      ansible.builtin.assert:
+        that:
+          - result is changed
+          - 'result.msg == "Check mode: would have updated cluster " ~ a_identifier ~ "."'
+
+    - name: Peer cluster A with B
+      amazon.aws.aurora_dsql_cluster:
+        name: "{{ cluster_name }}"
+        multi_region_properties:
+          clusters:
+            - "{{ b_arn }}"
+      register: result
+
+    - name: Assert that cluster A was peered
+      ansible.builtin.assert:
+        that:
+          - result is changed
+          - result.msg == "Updated cluster " ~ a_identifier ~ "."
+          - b_arn in result.cluster.multi_region_properties.clusters
+
+    - name: Peer cluster A with B again
+      amazon.aws.aurora_dsql_cluster:
+        name: "{{ cluster_name }}"
+        multi_region_properties:
+          clusters:
+            - "{{ b_arn }}"
+      register: result
+
+    - name: Assert that peering again changed nothing
+      ansible.builtin.assert:
+        that:
+          - result is not changed
+
+    # Scenario 4: both clusters become available once peered. They stay PENDING_SETUP for a while after
+    # the peering update before AWS moves them to CREATING, so wait for that before rerunning.
+    - name: Wait until cluster A leaves PENDING_SETUP
+      amazon.aws.aurora_dsql_cluster_info:
+        name: "{{ cluster_name }}"
+      register: info_a
+      until: info_a.clusters[0].status != "PENDING_SETUP"
+      retries: 30
+      delay: 20
+
+    - name: Wait until cluster B leaves PENDING_SETUP
+      amazon.aws.aurora_dsql_cluster_info:
+        region: "{{ dsql_peer_region }}"
+        name: "{{ cluster_name }}"
+      register: info_b
+      until: info_b.clusters[0].status != "PENDING_SETUP"
+      retries: 30
+      delay: 20
+
+    - name: Rerun cluster A by name
+      amazon.aws.aurora_dsql_cluster:
+        name: "{{ cluster_name }}"
+      register: result_a
+
+    - name: Rerun cluster B by name
+      amazon.aws.aurora_dsql_cluster:
+        region: "{{ dsql_peer_region }}"
+        name: "{{ cluster_name }}"
+      register: result_b
+
+    - name: Assert that both clusters are available and unchanged
+      ansible.builtin.assert:
+        that:
+          - result_a is not changed
+          - result_b is not changed
+          - result_a.cluster.status in ["ACTIVE", "IDLE"]
+          - result_b.cluster.status in ["ACTIVE", "IDLE"]
+
+    # Scenario 5: both clusters list both ARNs and the witness
+    - name: Get cluster A by name
+      amazon.aws.aurora_dsql_cluster_info:
+        name: "{{ cluster_name }}"
+      register: info_a
+
+    - name: Get cluster B by name
+      amazon.aws.aurora_dsql_cluster_info:
+        region: "{{ dsql_peer_region }}"
+        name: "{{ cluster_name }}"
+      register: info_b
+
+    - name: Assert that each cluster lists both peers and the witness
+      ansible.builtin.assert:
+        that:
+          - info_a.clusters | length == 1
+          - info_b.clusters | length == 1
+          - a_arn in item.multi_region_properties.clusters
+          - b_arn in item.multi_region_properties.clusters
+          - item.multi_region_properties.witness_region == dsql_witness_region
+      loop:
+        - "{{ info_a.clusters[0] }}"
+        - "{{ info_b.clusters[0] }}"
+
+    # Scenario 6: the cluster's own ARN is ignored in clusters
+    - name: Cluster A with its own ARN among the peers
+      amazon.aws.aurora_dsql_cluster:
+        name: "{{ cluster_name }}"
+        multi_region_properties:
+          clusters:
+            - "{{ a_arn }}"
+            - "{{ b_arn }}"
+      register: result
+
+    - name: Assert that the own ARN is not a difference
+      ansible.builtin.assert:
+        that:
+          - result is not changed
+
+    # Scenario 7: peering cannot change once set up
+    - name: Change the witness Region of cluster A
+      amazon.aws.aurora_dsql_cluster:
+        name: "{{ cluster_name }}"
+        multi_region_properties:
+          witness_region: "{{ dsql_other_witness_region }}"
+      register: result
+      ignore_errors: true
+
+    - name: Assert that changing the witness Region fails
+      ansible.builtin.assert:
+        that:
+          - result is failed
+          - '"can only change while the cluster is PENDING_SETUP" in result.msg'
+
+    # Scenario 8: deleting one peer leaves it PENDING_DELETE
+    - name: Delete cluster A - check mode
+      amazon.aws.aurora_dsql_cluster:
+        name: "{{ cluster_name }}"
+        state: absent
+      check_mode: true
+      register: result
+
+    - name: Assert that check mode would have deleted cluster A
+      ansible.builtin.assert:
+        that:
+          - result is changed
+          - 'result.msg == "Check mode: would have deleted cluster " ~ a_identifier ~ "."'
+
+    - name: Delete cluster A
+      amazon.aws.aurora_dsql_cluster:
+        name: "{{ cluster_name }}"
+        state: absent
+      register: result
+
+    - name: Assert that cluster A waits for its peer to be deleted
+      ansible.builtin.assert:
+        that:
+          - result is changed
+          - result.cluster.status == "PENDING_DELETE"
+          - '"peer clusters are deleted" in result.msg'
+
+    - name: Delete cluster A again
+      amazon.aws.aurora_dsql_cluster:
+        name: "{{ cluster_name }}"
+        state: absent
+      register: result
+
+    - name: Assert that deleting cluster A again changed nothing
+      ansible.builtin.assert:
+        that:
+          - result is not changed
+          - result.cluster.identifier == a_identifier
+
+    # Scenario 9: present fails while the cluster is being deleted
+    - name: Present on cluster A while PENDING_DELETE
+      amazon.aws.aurora_dsql_cluster:
+        name: "{{ cluster_name }}"
+      register: result
+      ignore_errors: true
+
+    - name: Assert that present fails while cluster A is being deleted
+      ansible.builtin.assert:
+        that:
+          - result is failed
+          - '"is being deleted" in result.msg'
+
+    # Scenarios 10-11: deleting the last peer deletes both clusters
+    - name: Delete cluster B
+      amazon.aws.aurora_dsql_cluster:
+        region: "{{ dsql_peer_region }}"
+        name: "{{ cluster_name }}"
+        state: absent
+        wait: true
+      register: result
+
+    - name: Assert that cluster B was deleted
+      ansible.builtin.assert:
+        that:
+          - result is changed
+
+    - name: Wait until cluster B is gone
+      amazon.aws.aurora_dsql_cluster_info:
+        region: "{{ dsql_peer_region }}"
+        name: "{{ cluster_name }}"
+      register: info_b
+      until: info_b.clusters == []
+      retries: 30
+      delay: 20
+
+    - name: Wait until cluster A is gone
+      amazon.aws.aurora_dsql_cluster_info:
+        name: "{{ cluster_name }}"
+      register: info_a
+      until: info_a.clusters == []
+      retries: 30
+      delay: 20
+
+    - name: Assert that both clusters are gone
+      ansible.builtin.assert:
+        that:
+          - info_a.clusters == []
+          - info_b.clusters == []
+
+  always:
+    # Retried: DeleteCluster can fail with InternalServerException while a peer is still being set up
+    - name: Delete cluster A
+      amazon.aws.aurora_dsql_cluster:
+        name: "{{ cluster_name }}"
+        state: absent
+        deletion_protection_enabled: false
+      register: teardown_a
+      until: teardown_a is not failed
+      retries: 10
+      delay: 30
+      ignore_errors: true
+
+    - name: Delete cluster B
+      amazon.aws.aurora_dsql_cluster:
+        region: "{{ dsql_peer_region }}"
+        name: "{{ cluster_name }}"
+        state: absent
+        deletion_protection_enabled: false
+      register: teardown_b
+      until: teardown_b is not failed
+      retries: 10
+      delay: 30
+      ignore_errors: true

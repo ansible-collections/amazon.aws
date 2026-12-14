@@ -1,0 +1,98 @@
+---
+# Scenarios 13-14: switch to a customer-managed KMS key and back
+- name: Get the caller account
+  amazon.aws.aws_caller_info:
+  register: caller_info
+
+- name: Record the account ID and partition
+  ansible.builtin.set_fact:
+    aws_account_id: "{{ caller_info.account }}"
+    aws_partition: "{{ caller_info.arn.split(':')[1] }}"
+
+- name: Create a customer-managed KMS key that Aurora DSQL may use
+  amazon.aws.kms_key:
+    alias: "{{ kms_key_alias }}"
+    policy: "{{ lookup('ansible.builtin.template', 'kms_policy.json.j2') }}"
+    state: present
+    enabled: true
+    enable_key_rotation: false
+  register: kms_key
+
+- name: Switch to the customer-managed key - check mode
+  amazon.aws.aurora_dsql_cluster:
+    identifier: "{{ main_identifier }}"
+    kms_encryption_key: "{{ kms_key.key_arn }}"
+  check_mode: true
+  register: result
+
+- name: Assert that check mode would have switched the key
+  ansible.builtin.assert:
+    that:
+      - result is changed
+      - 'result.msg == "Check mode: would have updated cluster " ~ main_identifier ~ "."'
+      - result.cluster.encryption_details.encryption_type == "AWS_OWNED_KMS_KEY"
+
+- name: Switch to the customer-managed key
+  amazon.aws.aurora_dsql_cluster:
+    identifier: "{{ main_identifier }}"
+    kms_encryption_key: "{{ kms_key.key_arn }}"
+  register: result
+
+- name: Assert that the cluster uses the customer-managed key
+  ansible.builtin.assert:
+    that:
+      - result is changed
+      - result.msg == "Updated cluster " ~ main_identifier ~ "."
+      - result.cluster.encryption_details.kms_key_arn == kms_key.key_arn
+      - result.cluster.encryption_details.encryption_status == "ENABLED"
+      - result.cluster.encryption_details.encryption_type == "CUSTOMER_MANAGED_KMS_KEY"
+      - result.cluster.status in ["ACTIVE", "IDLE"]
+
+- name: Switch to the customer-managed key again
+  amazon.aws.aurora_dsql_cluster:
+    identifier: "{{ main_identifier }}"
+    kms_encryption_key: "{{ kms_key.key_arn }}"
+  register: result
+
+- name: Assert that switching to the same key changed nothing
+  ansible.builtin.assert:
+    that:
+      - result is not changed
+
+- name: Switch back to the AWS-owned key - check mode
+  amazon.aws.aurora_dsql_cluster:
+    identifier: "{{ main_identifier }}"
+    kms_encryption_key: AWS_OWNED_KMS_KEY
+  check_mode: true
+  register: result
+
+- name: Assert that check mode would have switched back
+  ansible.builtin.assert:
+    that:
+      - result is changed
+      - result.cluster.encryption_details.encryption_type == "CUSTOMER_MANAGED_KMS_KEY"
+
+- name: Switch back to the AWS-owned key
+  amazon.aws.aurora_dsql_cluster:
+    identifier: "{{ main_identifier }}"
+    kms_encryption_key: AWS_OWNED_KMS_KEY
+  register: result
+
+- name: Assert that the cluster uses the AWS-owned key
+  ansible.builtin.assert:
+    that:
+      - result is changed
+      - result.cluster.encryption_details.encryption_type == "AWS_OWNED_KMS_KEY"
+      - result.cluster.encryption_details.encryption_status == "ENABLED"
+      - "'kms_key_arn' not in result.cluster.encryption_details"
+
+- name: Switch back to the AWS-owned key again
+  amazon.aws.aurora_dsql_cluster:
+    identifier: "{{ main_identifier }}"
+    kms_encryption_key: AWS_OWNED_KMS_KEY
+  register: result
+
+- name: Assert that switching back again changed nothing
+  ansible.builtin.assert:
+    that:
+      - result is not changed
