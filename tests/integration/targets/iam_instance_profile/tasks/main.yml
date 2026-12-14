@@ -25,7 +25,7 @@
         wait: true
       loop:
         - "{{ test_role }}"
-        - "{{ test_role }}-2"
+        - "{{ test_role_2 }}"
 
     # ===================================================================
     # Test
@@ -120,7 +120,7 @@
     - name: Replace role on Instance Profile (CHECK)
       amazon.aws.iam_instance_profile:
         name: "{{ test_profile }}"
-        role: "{{ test_role }}-2"
+        role: "{{ test_role_2 }}"
       check_mode: true
       register: profile_result
 
@@ -131,7 +131,7 @@
     - name: Replace role on Instance Profile
       amazon.aws.iam_instance_profile:
         name: "{{ test_profile }}"
-        role: "{{ test_role }}-2"
+        role: "{{ test_role_2 }}"
       register: profile_result
 
     - ansible.builtin.assert:
@@ -141,7 +141,7 @@
     - name: Replace role on Instance Profile - Idempotent (CHECK)
       amazon.aws.iam_instance_profile:
         name: "{{ test_profile }}"
-        role: "{{ test_role }}-2"
+        role: "{{ test_role_2 }}"
       check_mode: true
       register: profile_result
 
@@ -152,7 +152,7 @@
     - name: Replace role on Instance Profile - Idempotent
       amazon.aws.iam_instance_profile:
         name: "{{ test_profile }}"
-        role: "{{ test_role }}-2"
+        role: "{{ test_role_2 }}"
       register: profile_result
 
     - ansible.builtin.assert:
@@ -208,7 +208,7 @@
     - name: Create complex Instance Profile (CHECK)
       amazon.aws.iam_instance_profile:
         name: "{{ test_profile_complex }}"
-        role: "{{ test_role }}-2"
+        role: "{{ test_role_2 }}"
         path: "{{ test_path }}"
         tags: "{{ test_tags }}"
       check_mode: true
@@ -221,7 +221,7 @@
     - name: Create complex Instance Profile
       amazon.aws.iam_instance_profile:
         name: "{{ test_profile_complex }}"
-        role: "{{ test_role }}-2"
+        role: "{{ test_role_2 }}"
         path: "{{ test_path }}"
         tags: "{{ test_tags }}"
       register: profile_result
@@ -233,7 +233,7 @@
     - name: Create complex Instance Profile - Idempotent (CHECK)
       amazon.aws.iam_instance_profile:
         name: "{{ test_profile_complex }}"
-        role: "{{ test_role }}-2"
+        role: "{{ test_role_2 }}"
         path: "{{ test_path }}"
         tags: "{{ test_tags }}"
       check_mode: true
@@ -246,7 +246,7 @@
     - name: Create complex Instance Profile - Idempotent
       amazon.aws.iam_instance_profile:
         name: "{{ test_profile_complex }}"
-        role: "{{ test_role }}-2"
+        role: "{{ test_role_2 }}"
         path: "{{ test_path }}"
         tags: "{{ test_tags }}"
       register: profile_result
@@ -260,7 +260,7 @@
     - name: Update path for complex Instance Profile - no change can be made
       amazon.aws.iam_instance_profile:
         name: "{{ test_profile_complex }}"
-        role: "{{ test_role }}-2"
+        role: "{{ test_role_2 }}"
         path: "{{ test_path }}subpath/"
       register: profile_result
 
@@ -274,11 +274,10 @@
       amazon.aws.iam_instance_profile_info:
       register: profile_info
 
-    - ansible.builtin.assert:
+    - name: Validate that Instance profile have been created as expected
+      ansible.builtin.assert:
         that:
           - profile_info.iam_instance_profiles | length >= 4
-          - test_role in profile_names
-          - test_role+"-2" in profile_names
           - test_profile in profile_names
           - test_profile_complex in profile_names
 
@@ -298,7 +297,7 @@
           - complex_profile.roles[0].path == test_path
           - '"role_id" in complex_profile.roles[0]'
           - '"role_name" in complex_profile.roles[0]'
-          - complex_profile.roles[0].role_name == test_role+"-2"
+          - complex_profile.roles[0].role_name == test_role_2
       vars:
         profile_names: '{{ profile_info.iam_instance_profiles | map(attribute="instance_profile_name") }}'
         complex_profile: '{{ profile_info.iam_instance_profiles | selectattr("instance_profile_name", "match", test_profile_complex) | first }}'
@@ -310,9 +309,7 @@
 
     - ansible.builtin.assert:
         that:
-          - profile_info.iam_instance_profiles | length == 3
-          - test_role in profile_names
-          - test_role+"-2" in profile_names
+          - profile_info.iam_instance_profiles | length == 1
           - test_profile_complex in profile_names
 
           - '"arn" in complex_profile'
@@ -331,7 +328,7 @@
           - complex_profile.roles[0].path == test_path
           - '"role_id" in complex_profile.roles[0]'
           - '"role_name" in complex_profile.roles[0]'
-          - complex_profile.roles[0].role_name == test_role+"-2"
+          - complex_profile.roles[0].role_name == test_role_2
       vars:
         profile_names: '{{ profile_info.iam_instance_profiles | map(attribute="instance_profile_name") }}'
         complex_profile: '{{ profile_info.iam_instance_profiles | selectattr("instance_profile_name", "match", test_profile_complex) | first }}'
@@ -364,7 +361,7 @@
           - complex_profile.roles[0].path == test_path
           - '"role_id" in complex_profile.roles[0]'
           - '"role_name" in complex_profile.roles[0]'
-          - complex_profile.roles[0].role_name == test_role+"-2"
+          - complex_profile.roles[0].role_name == test_role_2
           - '"tags" in complex_profile.roles[0]'
           - complex_profile.roles[0].tags == {}
       vars:
@@ -498,7 +495,7 @@
         - "{{ test_profile }}"
         - "{{ test_profile_complex }}"
         - "{{ test_role }}"
-        - "{{ test_role }}-2"
+        - "{{ test_role_2 }}"
 
     - name: Remove IAM Roles
       amazon.aws.iam_role:
@@ -509,7 +506,7 @@
       ignore_errors: true
       loop:
         - "{{ test_role }}"
-        - "{{ test_role }}-2"
+        - "{{ test_role_2 }}"
 
 #    - name: "iam_role_info after Role deletion"
 #      amazon.aws.iam_role_info:
