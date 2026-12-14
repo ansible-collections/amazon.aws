@@ -321,6 +321,77 @@
           - add_routes is not changed
           - add_routes.route_table.routes | length == 5
 
+    - name: Create egress-only IGW
+      amazon.aws.ec2_vpc_egress_igw:
+        vpc_id: "{{ vpc.vpc.id }}"
+      register: vpc_eigw
+
+    - name: CHECK MODE - replace the IPv6 route target with the egress-only IGW
+      amazon.aws.ec2_vpc_route_table:
+        vpc_id: "{{ vpc.vpc.id }}"
+        tags:
+          Public: "true"
+          Name: Public route table
+        routes:
+          - dest: "0.0.0.0/0"
+            gateway_id: igw
+          - dest: ::/0
+            egress_only_internet_gateway_id: "{{ vpc_eigw.gateway_id }}"
+          - dest: "172.16.0.0/12"
+            gateway_id: "{{ transit_gateway.transit_gateway.transit_gateway_id }}"
+      check_mode: true
+      register: check_mode_results
+
+    - name: Assert the IPv6 route would be replaced
+      ansible.builtin.assert:
+        that:
+          - check_mode_results is changed
+
+    - name: Replace the IPv6 route target with the egress-only IGW
+      amazon.aws.ec2_vpc_route_table:
+        vpc_id: "{{ vpc.vpc.id }}"
+        tags:
+          Public: "true"
+          Name: Public route table
+        routes:
+          - dest: "0.0.0.0/0"
+            gateway_id: igw
+          - dest: ::/0
+            egress_only_internet_gateway_id: "{{ vpc_eigw.gateway_id }}"
+          - dest: "172.16.0.0/12"
+            gateway_id: "{{ transit_gateway.transit_gateway.transit_gateway_id }}"
+      register: replace_ipv6_route
+
+    - name: Assert the IPv6 route now targets the egress-only IGW
+      ansible.builtin.assert:
+        that:
+          - replace_ipv6_route is changed
+          - replace_ipv6_route.route_table.routes | length == 5
+          - ipv6_default_routes | length == 1
+          - ipv6_default_routes[0].egress_only_internet_gateway_id == vpc_eigw.gateway_id
+      vars:
+        ipv6_default_routes: "{{ replace_ipv6_route.route_table.routes | selectattr('destination_ipv6_cidr_block', 'defined') | selectattr('destination_ipv6_cidr_block', 'equalto', '::/0') | list }}"
+
+    - name: Replace the IPv6 route target with the egress-only IGW (idempotence)
+      amazon.aws.ec2_vpc_route_table:
+        vpc_id: "{{ vpc.vpc.id }}"
+        tags:
+          Public: "true"
+          Name: Public route table
+        routes:
+          - dest: "0.0.0.0/0"
+            gateway_id: igw
+          - dest: ::/0
+            egress_only_internet_gateway_id: "{{ vpc_eigw.gateway_id }}"
+          - dest: "172.16.0.0/12"
+            gateway_id: "{{ transit_gateway.transit_gateway.transit_gateway_id }}"
+      register: replace_ipv6_route
+
+    - name: Assert there is no change
+      ansible.builtin.assert:
+        that:
+          - replace_ipv6_route is not changed
+
     - name: CHECK MODE - add subnets to public route table
       amazon.aws.ec2_vpc_route_table:
         vpc_id: "{{ vpc.vpc.id }}"
@@ -1553,6 +1624,11 @@
         release_eip: true
         subnet_id: "{{ subnets.results[0].subnet.id }}"
         nat_gateway_id: "{{ nat_gateway.nat_gateway_id }}"
+      ignore_errors: true
+    - name: Destroy egress-only IGW
+      amazon.aws.ec2_vpc_egress_igw:
+        vpc_id: "{{ vpc.vpc.id }}"
+        state: absent
       ignore_errors: true
     - name: Destroy IGW
       amazon.aws.ec2_vpc_igw:

@@ -1,0 +1,2 @@
+bugfixes:
+  - ec2_vpc_route_table - Fix changing an existing route with an IPv6 destination CIDR block (https://github.com/ansible-collections/amazon.aws/pull/2662).
