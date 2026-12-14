@@ -246,10 +246,11 @@ class TestEnsurePresent:
 
         client.associate_firewall_rule_group.assert_not_called()
         assert result["changed"] is True
-        assert result["association"]["id"] == ""
-        assert result["association"]["arn"] == ""
-        assert result["association"]["priority"] == 101
-        assert result["association"]["mutation_protection"] == "DISABLED"
+        # The association does not exist yet, so the result describes the pending change
+        # instead of fabricating association data.
+        assert result["association"] is None
+        assert result["msg"] == (f"The DNS Firewall rule group {RULE_GROUP_ID} would be associated with VPC {VPC_ID}")
+        assert "diff" not in result
 
     @pytest.mark.parametrize("priority", [101, 250, 9899])
     def test_accepts_priorities_in_the_valid_range(self, priority):

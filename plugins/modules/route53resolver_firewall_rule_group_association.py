@@ -125,9 +125,7 @@ RETURN = r"""
 association:
   description:
     - The DNS Firewall rule group association.
-    - C(null) when O(state=absent) and the association does not exist.
-    - An association that is created in check mode does not have an C(id) or C(arn) yet, these
-      are returned as empty strings.
+    - C(null) when the association does not exist or would be created in check mode.
   returned: always
   type: dict
   contains:
@@ -205,8 +203,9 @@ association:
       type: str
       sample: vpc-31e92222
 msg:
-  description: A human-readable message explaining why no change was made.
-  returned: when O(state=absent) and no association exists, or the association is already being deleted
+  description:
+    - A human-readable message describing the outcome.
+  returned: when the association does not exist, is already being deleted, or would be created in check mode
   type: str
   sample: DNS Firewall rule group rslvr-frg-47f93271fexample is not associated with VPC vpc-31e92222
 """
@@ -535,7 +534,8 @@ def ensure_present(module: AnsibleAWSModule, client, firewall_rule_group_id: str
     vpc_id: The ID of the VPC.
 
     Returns the result dictionary for module.exit_json, with the desired association under the
-    association key and a diff when a change is needed.
+    association key and a diff when a change is needed. An association that would be created in
+    check mode has no data to report, the result describes the pending change in a msg instead.
     """
     priority = module.params["priority"]
     if priority is None or not PRIORITY_MIN <= priority <= PRIORITY_MAX:
@@ -551,18 +551,14 @@ def ensure_present(module: AnsibleAWSModule, client, firewall_rule_group_id: str
 
     if existing is None:
         if module.check_mode:
-            association = dict(
-                Id="",
-                Arn="",
-                FirewallRuleGroupId=firewall_rule_group_id,
-                VpcId=vpc_id,
-                Name=module.params["name"],
-                Priority=priority,
-                MutationProtection="ENABLED" if module.params["mutation_protection"] else "DISABLED",
-                Status="COMPLETE",
+            # An association that does not exist yet has no data to report, describe the
+            # pending change instead of fabricating association data.
+            return dict(
+                changed=True,
+                association=None,
+                msg=(f"The DNS Firewall rule group {firewall_rule_group_id} would be associated with VPC {vpc_id}"),
             )
-        else:
-            association = create_association(module, client, firewall_rule_group_id, vpc_id)
+        association = create_association(module, client, firewall_rule_group_id, vpc_id)
         result = dict(changed=True, association=_format_association(association))
         if module._diff:
             result["diff"] = dict(before=None, after=_format_association(association))
