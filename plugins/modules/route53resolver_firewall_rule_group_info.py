@@ -141,7 +141,16 @@ def get_rule_groups(client, rule_group_id, name):
     rule_groups = list_firewall_rule_groups(client)
     if name:
         rule_groups = [group for group in rule_groups if group.get("Name") == name]
-    return rule_groups
+
+    # list_firewall_rule_groups() only returns FirewallRuleGroupMetadata (no RuleCount/Status/
+    # CreationTime/...), so resolve each match to the full object via get_firewall_rule_group().
+    return [
+        full
+        for group in rule_groups
+        if group.get("Id")
+        for full in [get_firewall_rule_group(client, group["Id"])]
+        if full
+    ]
 
 
 def get_rule_group_tags(module, client, resource_arn):

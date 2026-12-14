@@ -56,6 +56,9 @@
           - info_result.rule_groups[0].id == create_result.rule_group.id
           - info_result.rule_groups[0].arn == create_result.rule_group.arn
           - info_result.rule_groups[0].tags.environment == "dev"
+          - info_result.rule_groups[0].status is defined
+          - info_result.rule_groups[0].rule_count is defined
+          - info_result.rule_groups[0].creation_time is defined
 
     - name: Get DNS Firewall rule group info by ID
       amazon.aws.route53resolver_firewall_rule_group_info:
@@ -90,6 +93,9 @@
           - create_idempotency_result is not changed
           - create_idempotency_result.rule_group.id == create_result.rule_group.id
           - create_idempotency_result.rule_group.tags.environment == "dev"
+          - create_idempotency_result.rule_group.status is defined
+          - create_idempotency_result.rule_group.rule_count is defined
+          - create_idempotency_result.rule_group.creation_time is defined
 
     - name: Update tags without purge - check mode
       amazon.aws.route53resolver_firewall_rule_group:

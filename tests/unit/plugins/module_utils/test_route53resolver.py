@@ -42,7 +42,7 @@ def test_list_firewall_rule_groups():
 
 
 def test_find_firewall_rule_groups_by_name_match():
-    connection, _ = _paginator({"FirewallRuleGroups": [RULE_GROUP, {**RULE_GROUP, "Name": "other"}]})
+    connection = _paginator({"FirewallRuleGroups": [RULE_GROUP, {**RULE_GROUP, "Name": "other"}]})[0]
 
     result = route53resolver.find_firewall_rule_groups_by_name(connection, "my-rule-group")
 
@@ -50,7 +50,7 @@ def test_find_firewall_rule_groups_by_name_match():
 
 
 def test_find_firewall_rule_groups_by_name_no_match():
-    connection, _ = _paginator({"FirewallRuleGroups": [RULE_GROUP]})
+    connection = _paginator({"FirewallRuleGroups": [RULE_GROUP]})[0]
 
     result = route53resolver.find_firewall_rule_groups_by_name(connection, "does-not-exist")
 

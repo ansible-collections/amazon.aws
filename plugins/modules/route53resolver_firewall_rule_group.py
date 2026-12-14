@@ -183,13 +183,19 @@ def find_rule_group(client, lookup, name, rule_group_id):
                 "lookup=id with rule_group_id so that this module can unambiguously identify the one to manage."
             )
         )
-    return matches[0] if matches else None
+    if not matches:
+        return None
+    # list_firewall_rule_groups() only returns FirewallRuleGroupMetadata (no RuleCount/Status/
+    # CreationTime/...), so resolve the match to the full object via get_firewall_rule_group().
+    return get_firewall_rule_group(client, matches[0]["Id"])
 
 
-def get_rule_group_tags(module, client, resource_arn):
+def get_rule_group_tags(module, client, resource_arn, ignore_access_denied=False):
     try:
         return get_firewall_rule_group_tags(client, resource_arn)
     except is_ansible_aws_error_code("AccessDeniedException"):
+        if not ignore_access_denied:
+            raise
         module.warn(f"Permission denied listing tags for resource {resource_arn}")
         return {}
 
@@ -275,7 +281,7 @@ def main():
             current_tags = tags or {}
         else:
             rule_group = existing
-            current_tags = get_rule_group_tags(module, client, rule_group["Arn"])
+            current_tags = get_rule_group_tags(module, client, rule_group["Arn"], ignore_access_denied=tags is None)
 
             if tags is not None:
                 if tag_rule_group(module.check_mode, client, rule_group["Arn"], current_tags, tags, purge_tags):

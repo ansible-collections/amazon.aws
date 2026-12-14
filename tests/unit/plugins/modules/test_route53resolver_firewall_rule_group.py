@@ -4,6 +4,7 @@
 # GNU General Public License v3.0+ (see COPYING or https://www.gnu.org/licenses/gpl-3.0.txt)
 
 from unittest.mock import MagicMock
+from unittest.mock import call
 from unittest.mock import patch
 
 import pytest
@@ -54,14 +55,17 @@ def test_find_rule_group_no_match(m_find):
     assert result is None
 
 
+@patch(f"{rule_group_module_name}.get_firewall_rule_group")
 @patch(f"{rule_group_module_name}.find_firewall_rule_groups_by_name")
-def test_find_rule_group_single_match(m_find):
-    m_find.return_value = [RULE_GROUP]
+def test_find_rule_group_single_match(m_find, m_get):
+    m_find.return_value = [RULE_GROUP_1]
+    m_get.return_value = RULE_GROUP
     client = MagicMock()
 
     result = rule_group_module.find_rule_group(client, "name", "my-rule-group", None)
 
     assert result == RULE_GROUP
+    m_get.assert_called_once_with(client, RULE_GROUP_1["Id"])
 
 
 @patch(f"{rule_group_module_name}.find_firewall_rule_groups_by_name")
@@ -153,10 +157,27 @@ def test_get_rule_group_tags_access_denied_ignored(m_get_tags):
     module = MagicMock()
     client = MagicMock()
 
-    result = rule_group_module.get_rule_group_tags(module, client, RULE_GROUP["Arn"])
+    result = rule_group_module.get_rule_group_tags(module, client, RULE_GROUP["Arn"], ignore_access_denied=True)
 
     assert result == {}
     module.warn.assert_called_once()
+
+
+@patch(f"{rule_group_module_name}.get_firewall_rule_group_tags")
+def test_get_rule_group_tags_access_denied_propagates_when_not_ignored(m_get_tags):
+    m_get_tags.side_effect = AnsibleRoute53ResolverError(
+        message="Failed to list tags",
+        exception=ClientError(
+            {"Error": {"Code": "AccessDeniedException", "Message": "not authorized"}}, "ListTagsForResource"
+        ),
+    )
+    module = MagicMock()
+    client = MagicMock()
+
+    with pytest.raises(AnsibleRoute53ResolverError):
+        rule_group_module.get_rule_group_tags(module, client, RULE_GROUP["Arn"])
+
+    module.warn.assert_not_called()
 
 
 @patch(f"{rule_group_module_name}.get_firewall_rule_group_tags")
@@ -200,24 +221,45 @@ def test_get_rule_groups_by_id_not_found(m_get):
     assert result == []
 
 
+@patch(f"{info_module_name}.get_firewall_rule_group")
 @patch(f"{info_module_name}.list_firewall_rule_groups")
-def test_get_rule_groups_by_name(m_list):
+def test_get_rule_groups_by_name(m_list, m_get):
     m_list.return_value = [RULE_GROUP_1, RULE_GROUP_2]
+    m_get.return_value = RULE_GROUP
     client = MagicMock()
 
     result = info_module.get_rule_groups(client, None, "my-rule-group")
 
-    assert result == [RULE_GROUP_1]
+    assert result == [RULE_GROUP]
+    m_get.assert_called_once_with(client, RULE_GROUP_1["Id"])
 
 
+@patch(f"{info_module_name}.get_firewall_rule_group")
 @patch(f"{info_module_name}.list_firewall_rule_groups")
-def test_get_rule_groups_all(m_list):
+def test_get_rule_groups_all(m_list, m_get):
     m_list.return_value = [RULE_GROUP_1, RULE_GROUP_2]
+    m_get.side_effect = [RULE_GROUP_1, RULE_GROUP_2]
     client = MagicMock()
 
     result = info_module.get_rule_groups(client, None, None)
 
     assert result == [RULE_GROUP_1, RULE_GROUP_2]
+    assert m_get.call_args_list == [
+        call(client, RULE_GROUP_1["Id"]),
+        call(client, RULE_GROUP_2["Id"]),
+    ]
+
+
+@patch(f"{info_module_name}.get_firewall_rule_group")
+@patch(f"{info_module_name}.list_firewall_rule_groups")
+def test_get_rule_groups_all_skips_deleted_between_calls(m_list, m_get):
+    m_list.return_value = [RULE_GROUP_1, RULE_GROUP_2]
+    m_get.side_effect = [RULE_GROUP_1, None]
+    client = MagicMock()
+
+    result = info_module.get_rule_groups(client, None, None)
+
+    assert result == [RULE_GROUP_1]
 
 
 @patch(f"{info_module_name}.get_firewall_rule_group_tags")
