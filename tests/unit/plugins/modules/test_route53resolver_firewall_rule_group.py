@@ -6,6 +6,10 @@
 from unittest.mock import MagicMock
 from unittest.mock import patch
 
+import pytest
+from botocore.exceptions import ClientError
+
+from ansible_collections.amazon.aws.plugins.module_utils.route53resolver import AnsibleRoute53ResolverError
 from ansible_collections.amazon.aws.plugins.modules import route53resolver_firewall_rule_group as rule_group_module
 from ansible_collections.amazon.aws.plugins.modules import route53resolver_firewall_rule_group_info as info_module
 
@@ -43,90 +47,53 @@ RULE_GROUP_2 = {
 @patch(f"{rule_group_module_name}.find_firewall_rule_groups_by_name")
 def test_find_rule_group_no_match(m_find):
     m_find.return_value = []
-    module = MagicMock()
     client = MagicMock()
 
-    result = rule_group_module.find_rule_group(module, client, "my-rule-group")
+    result = rule_group_module.find_rule_group(client, "name", "my-rule-group", None)
 
     assert result is None
-    module.fail_json.assert_not_called()
 
 
 @patch(f"{rule_group_module_name}.find_firewall_rule_groups_by_name")
 def test_find_rule_group_single_match(m_find):
     m_find.return_value = [RULE_GROUP]
-    module = MagicMock()
     client = MagicMock()
 
-    result = rule_group_module.find_rule_group(module, client, "my-rule-group")
+    result = rule_group_module.find_rule_group(client, "name", "my-rule-group", None)
 
     assert result == RULE_GROUP
-    module.fail_json.assert_not_called()
 
 
 @patch(f"{rule_group_module_name}.find_firewall_rule_groups_by_name")
 def test_find_rule_group_ambiguous(m_find):
     m_find.return_value = [RULE_GROUP, dict(RULE_GROUP, Id="rslvr-frg-second")]
-    module = MagicMock()
     client = MagicMock()
 
-    rule_group_module.find_rule_group(module, client, "my-rule-group")
+    with pytest.raises(AnsibleRoute53ResolverError):
+        rule_group_module.find_rule_group(client, "name", "my-rule-group", None)
 
-    assert module.fail_json.call_count == 1
 
-
-def test_create_rule_group_without_tags():
-    module = MagicMock()
+@patch(f"{rule_group_module_name}.get_firewall_rule_group")
+def test_find_rule_group_by_id(m_get):
+    m_get.return_value = RULE_GROUP
     client = MagicMock()
-    client.create_firewall_rule_group.return_value = {"FirewallRuleGroup": RULE_GROUP}
 
-    result = rule_group_module.create_rule_group(module, client, "my-rule-group", "req-1", None)
+    result = rule_group_module.find_rule_group(client, "id", None, RULE_GROUP["Id"])
 
     assert result == RULE_GROUP
-    client.create_firewall_rule_group.assert_called_with(Name="my-rule-group", CreatorRequestId="req-1")
+    m_get.assert_called_with(client, RULE_GROUP["Id"])
 
 
-def test_create_rule_group_with_tags():
-    module = MagicMock()
-    client = MagicMock()
-    client.create_firewall_rule_group.return_value = {"FirewallRuleGroup": RULE_GROUP}
-
-    rule_group_module.create_rule_group(module, client, "my-rule-group", "req-1", {"environment": "dev"})
-
-    client.create_firewall_rule_group.assert_called_with(
-        Name="my-rule-group",
-        CreatorRequestId="req-1",
-        Tags=[{"Key": "environment", "Value": "dev"}],
-    )
-
-
-def test_create_rule_group_generates_creator_request_id():
-    module = MagicMock()
-    client = MagicMock()
-    client.create_firewall_rule_group.return_value = {"FirewallRuleGroup": RULE_GROUP}
-
-    rule_group_module.create_rule_group(module, client, "my-rule-group", None, None)
-
-    _, kwargs = client.create_firewall_rule_group.call_args
-    assert kwargs["CreatorRequestId"]
-
-
-def test_delete_rule_group():
-    module = MagicMock()
-    client = MagicMock()
-
-    rule_group_module.delete_rule_group(module, client, RULE_GROUP["Id"])
-
-    client.delete_firewall_rule_group.assert_called_with(FirewallRuleGroupId=RULE_GROUP["Id"])
+# ---------------------------------------------------------------------------
+# tag_rule_group
+# ---------------------------------------------------------------------------
 
 
 def test_tag_rule_group_no_op():
-    module = MagicMock()
-    module.check_mode = False
     client = MagicMock()
 
     changed = rule_group_module.tag_rule_group(
-        module, client, RULE_GROUP["Arn"], {"environment": "dev"}, {"environment": "dev"}, True
+        False, client, RULE_GROUP["Arn"], {"environment": "dev"}, {"environment": "dev"}, True
     )
 
     assert changed is False
@@ -135,12 +102,10 @@ def test_tag_rule_group_no_op():
 
 
 def test_tag_rule_group_add_and_remove_with_purge():
-    module = MagicMock()
-    module.check_mode = False
     client = MagicMock()
 
     changed = rule_group_module.tag_rule_group(
-        module, client, RULE_GROUP["Arn"], {"environment": "dev"}, {"owner": "ansible"}, True
+        False, client, RULE_GROUP["Arn"], {"environment": "dev"}, {"owner": "ansible"}, True
     )
 
     assert changed is True
@@ -149,12 +114,10 @@ def test_tag_rule_group_add_and_remove_with_purge():
 
 
 def test_tag_rule_group_add_without_purge():
-    module = MagicMock()
-    module.check_mode = False
     client = MagicMock()
 
     changed = rule_group_module.tag_rule_group(
-        module, client, RULE_GROUP["Arn"], {"environment": "dev"}, {"owner": "ansible"}, False
+        False, client, RULE_GROUP["Arn"], {"environment": "dev"}, {"owner": "ansible"}, False
     )
 
     assert changed is True
@@ -163,17 +126,52 @@ def test_tag_rule_group_add_without_purge():
 
 
 def test_tag_rule_group_check_mode_does_not_call_api():
-    module = MagicMock()
-    module.check_mode = True
     client = MagicMock()
 
     changed = rule_group_module.tag_rule_group(
-        module, client, RULE_GROUP["Arn"], {"environment": "dev"}, {"owner": "ansible"}, True
+        True, client, RULE_GROUP["Arn"], {"environment": "dev"}, {"owner": "ansible"}, True
     )
 
     assert changed is True
     client.tag_resource.assert_not_called()
     client.untag_resource.assert_not_called()
+
+
+# ---------------------------------------------------------------------------
+# get_rule_group_tags (access-denied tolerance)
+# ---------------------------------------------------------------------------
+
+
+@patch(f"{rule_group_module_name}.get_firewall_rule_group_tags")
+def test_get_rule_group_tags_access_denied_ignored(m_get_tags):
+    m_get_tags.side_effect = AnsibleRoute53ResolverError(
+        message="Failed to list tags",
+        exception=ClientError(
+            {"Error": {"Code": "AccessDeniedException", "Message": "not authorized"}}, "ListTagsForResource"
+        ),
+    )
+    module = MagicMock()
+    client = MagicMock()
+
+    result = rule_group_module.get_rule_group_tags(module, client, RULE_GROUP["Arn"])
+
+    assert result == {}
+    module.warn.assert_called_once()
+
+
+@patch(f"{rule_group_module_name}.get_firewall_rule_group_tags")
+def test_get_rule_group_tags_other_error_propagates(m_get_tags):
+    m_get_tags.side_effect = AnsibleRoute53ResolverError(
+        message="Failed to list tags",
+        exception=ClientError({"Error": {"Code": "SomeOtherError", "Message": "boom"}}, "ListTagsForResource"),
+    )
+    module = MagicMock()
+    client = MagicMock()
+
+    with pytest.raises(AnsibleRoute53ResolverError):
+        rule_group_module.get_rule_group_tags(module, client, RULE_GROUP["Arn"])
+
+    module.warn.assert_not_called()
 
 
 # ---------------------------------------------------------------------------
@@ -184,24 +182,20 @@ def test_tag_rule_group_check_mode_does_not_call_api():
 @patch(f"{info_module_name}.get_firewall_rule_group")
 def test_get_rule_groups_by_id_found(m_get):
     m_get.return_value = RULE_GROUP_1
-    module = MagicMock()
-    module.params = {"rule_group_id": RULE_GROUP_1["Id"], "name": None}
     client = MagicMock()
 
-    result = info_module.get_rule_groups(module, client)
+    result = info_module.get_rule_groups(client, RULE_GROUP_1["Id"], None)
 
     assert result == [RULE_GROUP_1]
-    m_get.assert_called_with(client, module, RULE_GROUP_1["Id"])
+    m_get.assert_called_with(client, RULE_GROUP_1["Id"])
 
 
 @patch(f"{info_module_name}.get_firewall_rule_group")
 def test_get_rule_groups_by_id_not_found(m_get):
     m_get.return_value = None
-    module = MagicMock()
-    module.params = {"rule_group_id": "rslvr-frg-missing", "name": None}
     client = MagicMock()
 
-    result = info_module.get_rule_groups(module, client)
+    result = info_module.get_rule_groups(client, "rslvr-frg-missing", None)
 
     assert result == []
 
@@ -209,11 +203,9 @@ def test_get_rule_groups_by_id_not_found(m_get):
 @patch(f"{info_module_name}.list_firewall_rule_groups")
 def test_get_rule_groups_by_name(m_list):
     m_list.return_value = [RULE_GROUP_1, RULE_GROUP_2]
-    module = MagicMock()
-    module.params = {"rule_group_id": None, "name": "my-rule-group"}
     client = MagicMock()
 
-    result = info_module.get_rule_groups(module, client)
+    result = info_module.get_rule_groups(client, None, "my-rule-group")
 
     assert result == [RULE_GROUP_1]
 
@@ -221,11 +213,9 @@ def test_get_rule_groups_by_name(m_list):
 @patch(f"{info_module_name}.list_firewall_rule_groups")
 def test_get_rule_groups_all(m_list):
     m_list.return_value = [RULE_GROUP_1, RULE_GROUP_2]
-    module = MagicMock()
-    module.params = {"rule_group_id": None, "name": None}
     client = MagicMock()
 
-    result = info_module.get_rule_groups(module, client)
+    result = info_module.get_rule_groups(client, None, None)
 
     assert result == [RULE_GROUP_1, RULE_GROUP_2]
 
@@ -282,12 +272,16 @@ def test_main_ignores_access_denied_on_tags(m_AnsibleAWSModule, m_get_rule_group
     m_AnsibleAWSModule.return_value = m_module
 
     m_get_rule_groups.return_value = [RULE_GROUP_1]
-    m_get_tags.return_value = {}
+    m_get_tags.side_effect = AnsibleRoute53ResolverError(
+        message="Failed to list tags",
+        exception=ClientError(
+            {"Error": {"Code": "AccessDeniedException", "Message": "not authorized"}}, "ListTagsForResource"
+        ),
+    )
 
     info_module.main()
 
-    m_get_tags.assert_called_with(
-        m_module.client.return_value, m_module, RULE_GROUP_1["Arn"], ignore_access_denied=True
-    )
+    m_get_tags.assert_called_with(m_module.client.return_value, RULE_GROUP_1["Arn"])
+    m_module.warn.assert_called_once()
     exit_args = m_module.exit_json.call_args.kwargs
     assert exit_args["rule_groups"][0]["tags"] == {}

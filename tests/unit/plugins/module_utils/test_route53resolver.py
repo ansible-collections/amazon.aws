@@ -9,6 +9,7 @@ import pytest
 from botocore.exceptions import ClientError
 
 from ansible_collections.amazon.aws.plugins.module_utils import route53resolver
+from ansible_collections.amazon.aws.plugins.module_utils.route53resolver import AnsibleRoute53ResolverError
 
 RULE_GROUP = {
     "Id": "rslvr-frg-0123456789abcdef0",
@@ -32,9 +33,8 @@ def _paginator(result):
 
 def test_list_firewall_rule_groups():
     connection, paginator = _paginator({"FirewallRuleGroups": [RULE_GROUP]})
-    module = MagicMock()
 
-    result = route53resolver.list_firewall_rule_groups(connection, module)
+    result = route53resolver.list_firewall_rule_groups(connection)
 
     assert result == [RULE_GROUP]
     connection.get_paginator.assert_called_with("list_firewall_rule_groups")
@@ -43,18 +43,16 @@ def test_list_firewall_rule_groups():
 
 def test_find_firewall_rule_groups_by_name_match():
     connection, _ = _paginator({"FirewallRuleGroups": [RULE_GROUP, {**RULE_GROUP, "Name": "other"}]})
-    module = MagicMock()
 
-    result = route53resolver.find_firewall_rule_groups_by_name(connection, module, "my-rule-group")
+    result = route53resolver.find_firewall_rule_groups_by_name(connection, "my-rule-group")
 
     assert result == [RULE_GROUP]
 
 
 def test_find_firewall_rule_groups_by_name_no_match():
     connection, _ = _paginator({"FirewallRuleGroups": [RULE_GROUP]})
-    module = MagicMock()
 
-    result = route53resolver.find_firewall_rule_groups_by_name(connection, module, "does-not-exist")
+    result = route53resolver.find_firewall_rule_groups_by_name(connection, "does-not-exist")
 
     assert result == []
 
@@ -62,9 +60,8 @@ def test_find_firewall_rule_groups_by_name_no_match():
 def test_get_firewall_rule_group_found():
     connection = MagicMock()
     connection.get_firewall_rule_group.return_value = {"FirewallRuleGroup": RULE_GROUP}
-    module = MagicMock()
 
-    result = route53resolver.get_firewall_rule_group(connection, module, RULE_GROUP["Id"])
+    result = route53resolver.get_firewall_rule_group(connection, RULE_GROUP["Id"])
 
     assert result == RULE_GROUP
     connection.get_firewall_rule_group.assert_called_with(FirewallRuleGroupId=RULE_GROUP["Id"])
@@ -75,48 +72,79 @@ def test_get_firewall_rule_group_not_found():
     connection.get_firewall_rule_group.side_effect = ClientError(
         {"Error": {"Code": "ResourceNotFoundException", "Message": "not found"}}, "GetFirewallRuleGroup"
     )
-    module = MagicMock()
 
-    result = route53resolver.get_firewall_rule_group(connection, module, "rslvr-frg-missing")
+    result = route53resolver.get_firewall_rule_group(connection, "rslvr-frg-missing")
 
     assert result is None
 
 
 def test_get_firewall_rule_group_tags():
     connection, paginator = _paginator({"Tags": [{"Key": "environment", "Value": "dev"}]})
-    module = MagicMock()
 
-    result = route53resolver.get_firewall_rule_group_tags(connection, module, RULE_GROUP["Arn"])
+    result = route53resolver.get_firewall_rule_group_tags(connection, RULE_GROUP["Arn"])
 
     assert result == {"environment": "dev"}
     connection.get_paginator.assert_called_with("list_tags_for_resource")
     paginator.paginate.assert_called_with(ResourceArn=RULE_GROUP["Arn"])
 
 
-def test_get_firewall_rule_group_tags_access_denied_ignored():
+def test_get_firewall_rule_group_tags_access_denied_raises():
     connection = MagicMock()
     connection.get_paginator.return_value.paginate.side_effect = ClientError(
         {"Error": {"Code": "AccessDeniedException", "Message": "not authorized"}}, "ListTagsForResource"
     )
-    module = MagicMock()
 
-    result = route53resolver.get_firewall_rule_group_tags(
-        connection, module, RULE_GROUP["Arn"], ignore_access_denied=True
-    )
+    with pytest.raises(AnsibleRoute53ResolverError) as e:
+        route53resolver.get_firewall_rule_group_tags(connection, RULE_GROUP["Arn"])
 
-    assert result == {}
-    module.fail_json_aws.assert_not_called()
+    assert "list tags for resource" in str(e.value)
 
 
-def test_get_firewall_rule_group_tags_access_denied_not_ignored():
+def test_create_firewall_rule_group_without_tags():
     connection = MagicMock()
-    connection.get_paginator.return_value.paginate.side_effect = ClientError(
-        {"Error": {"Code": "AccessDeniedException", "Message": "not authorized"}}, "ListTagsForResource"
+    connection.create_firewall_rule_group.return_value = {"FirewallRuleGroup": RULE_GROUP}
+
+    result = route53resolver.create_firewall_rule_group(connection, "my-rule-group", "req-1")
+
+    assert result == RULE_GROUP
+    connection.create_firewall_rule_group.assert_called_with(Name="my-rule-group", CreatorRequestId="req-1")
+
+
+def test_create_firewall_rule_group_with_tags():
+    connection = MagicMock()
+    connection.create_firewall_rule_group.return_value = {"FirewallRuleGroup": RULE_GROUP}
+
+    route53resolver.create_firewall_rule_group(connection, "my-rule-group", "req-1", {"environment": "dev"})
+
+    connection.create_firewall_rule_group.assert_called_with(
+        Name="my-rule-group",
+        CreatorRequestId="req-1",
+        Tags=[{"Key": "environment", "Value": "dev"}],
     )
-    module = MagicMock()
-    module.fail_json_aws.side_effect = SystemExit(1)
 
-    with pytest.raises(SystemExit):
-        route53resolver.get_firewall_rule_group_tags(connection, module, RULE_GROUP["Arn"])
 
-    assert module.fail_json_aws.call_count == 1
+def test_delete_firewall_rule_group():
+    connection = MagicMock()
+
+    result = route53resolver.delete_firewall_rule_group(connection, RULE_GROUP["Id"])
+
+    assert result is True
+    connection.delete_firewall_rule_group.assert_called_with(FirewallRuleGroupId=RULE_GROUP["Id"])
+
+
+def test_tag_firewall_resource():
+    connection = MagicMock()
+
+    route53resolver.tag_firewall_resource(connection, RULE_GROUP["Arn"], {"owner": "ansible"})
+
+    connection.tag_resource.assert_called_with(
+        ResourceArn=RULE_GROUP["Arn"], Tags=[{"Key": "owner", "Value": "ansible"}]
+    )
+
+
+def test_untag_firewall_resource():
+    connection = MagicMock()
+
+    route53resolver.untag_firewall_resource(connection, RULE_GROUP["Arn"], ["environment"])
+
+    connection.untag_resource.assert_called_with(ResourceArn=RULE_GROUP["Arn"], TagKeys=["environment"])

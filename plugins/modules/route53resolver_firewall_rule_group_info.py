@@ -125,24 +125,31 @@ rule_groups:
 
 from ansible.module_utils.common.dict_transformations import camel_dict_to_snake_dict
 
+from ansible_collections.amazon.aws.plugins.module_utils.exceptions import is_ansible_aws_error_code
 from ansible_collections.amazon.aws.plugins.module_utils.modules import AnsibleAWSModule
+from ansible_collections.amazon.aws.plugins.module_utils.route53resolver import AnsibleRoute53ResolverError
 from ansible_collections.amazon.aws.plugins.module_utils.route53resolver import get_firewall_rule_group
 from ansible_collections.amazon.aws.plugins.module_utils.route53resolver import get_firewall_rule_group_tags
 from ansible_collections.amazon.aws.plugins.module_utils.route53resolver import list_firewall_rule_groups
 
 
-def get_rule_groups(module, client):
-    rule_group_id = module.params.get("rule_group_id")
-    name = module.params.get("name")
-
+def get_rule_groups(client, rule_group_id, name):
     if rule_group_id:
-        rule_group = get_firewall_rule_group(client, module, rule_group_id)
+        rule_group = get_firewall_rule_group(client, rule_group_id)
         return [rule_group] if rule_group else []
 
-    rule_groups = list_firewall_rule_groups(client, module)
+    rule_groups = list_firewall_rule_groups(client)
     if name:
         rule_groups = [group for group in rule_groups if group.get("Name") == name]
     return rule_groups
+
+
+def get_rule_group_tags(module, client, resource_arn):
+    try:
+        return get_firewall_rule_group_tags(client, resource_arn)
+    except is_ansible_aws_error_code("AccessDeniedException"):
+        module.warn(f"Permission denied listing tags for resource {resource_arn}")
+        return {}
 
 
 def main():
@@ -161,18 +168,21 @@ def main():
     client = module.client("route53resolver")
     tags_filter = module.params.get("tags")
 
-    rule_groups = get_rule_groups(module, client)
+    try:
+        rule_groups = get_rule_groups(client, module.params.get("rule_group_id"), module.params.get("name"))
 
-    result = []
-    for rule_group in rule_groups:
-        tags = get_firewall_rule_group_tags(client, module, rule_group["Arn"], ignore_access_denied=True)
-        if tags_filter and not all(tags.get(key) == value for key, value in tags_filter.items()):
-            continue
-        rule_group_snake = camel_dict_to_snake_dict(rule_group)
-        rule_group_snake["tags"] = tags
-        result.append(rule_group_snake)
+        result = []
+        for rule_group in rule_groups:
+            tags = get_rule_group_tags(module, client, rule_group["Arn"])
+            if tags_filter and not all(tags.get(key) == value for key, value in tags_filter.items()):
+                continue
+            rule_group_snake = camel_dict_to_snake_dict(rule_group)
+            rule_group_snake["tags"] = tags
+            result.append(rule_group_snake)
 
-    module.exit_json(changed=False, rule_groups=result)
+        module.exit_json(changed=False, rule_groups=result)
+    except AnsibleRoute53ResolverError as e:
+        module.fail_json_aws_error(e)
 
 
 if __name__ == "__main__":
