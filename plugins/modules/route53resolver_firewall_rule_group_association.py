@@ -299,6 +299,8 @@ def get_association(module: AnsibleAWSModule, client, firewall_rule_group_id: st
     matching association is managed by another AWS account or service, for example one managed
     by AWS Firewall Manager.
     """
+    # FirewallRuleGroupId and VpcId are server-side filters: AWS only returns associations of
+    # the given rule group with the given VPC, so no further client-side filtering is needed.
     params = dict(FirewallRuleGroupId=firewall_rule_group_id, VpcId=vpc_id)
     associations = []
     while True:
@@ -315,25 +317,19 @@ def get_association(module: AnsibleAWSModule, client, firewall_rule_group_id: st
         else:
             break
 
-    matches = [
-        association
-        for association in associations
-        if association.get("FirewallRuleGroupId") == firewall_rule_group_id and association.get("VpcId") == vpc_id
-    ]
-
-    if not matches:
+    if not associations:
         return None
-    if len(matches) > 1:
-        association_ids = ", ".join(sorted(association.get("Id", "") for association in matches))
+    if len(associations) > 1:
+        association_ids = ", ".join(sorted(association.get("Id", "") for association in associations))
         module.fail_json(
             msg=(
-                f"Found {len(matches)} associations of DNS Firewall rule group {firewall_rule_group_id} "
+                f"Found {len(associations)} associations of DNS Firewall rule group {firewall_rule_group_id} "
                 f"with VPC {vpc_id} ({association_ids}). "
                 "This module expects a single association per rule group and VPC pair."
             )
         )
 
-    association = matches[0]
+    association = associations[0]
     if association.get("ManagedOwnerName"):
         module.fail_json(
             msg=(

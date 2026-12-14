@@ -135,17 +135,6 @@ class TestGetAssociation:
             FirewallRuleGroupId=RULE_GROUP_ID, VpcId=VPC_ID
         )
 
-    def test_ignores_associations_of_other_rule_groups_or_vpcs(self):
-        module = make_module()
-        client = make_client(
-            [
-                make_association(VpcId="vpc-0123456789abcdef0"),
-                make_association(FirewallRuleGroupId="rslvr-frg-87654321fexample"),
-            ]
-        )
-
-        assert association_module.get_association(module, client, RULE_GROUP_ID, VPC_ID) is None
-
     def test_returns_the_matching_association(self):
         module = make_module()
         association = make_association()
@@ -160,8 +149,8 @@ class TestGetAssociation:
         client = MagicMock()
         client.list_firewall_rule_group_associations.side_effect = [
             {
-                # The first page only holds an association of another VPC.
-                "FirewallRuleGroupAssociationList": [make_association(VpcId="vpc-0123456789abcdef0")],
+                # The first page is empty; the association is reported on the second page.
+                "FirewallRuleGroupAssociationList": [],
                 "NextToken": "next-token",
             },
             {"FirewallRuleGroupAssociationList": [make_association()]},
