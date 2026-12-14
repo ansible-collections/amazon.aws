@@ -1,0 +1,2 @@
+bugfixes:
+  - rds_cluster - fix a ``KeyError`` when ``db_subnet_group_name`` is specified for an existing cluster (https://github.com/ansible-collections/amazon.aws/issues/3294).

@@ -941,6 +941,10 @@ def changing_cluster_options(
         if desired_db_cluster_parameter_group != current_cluster["DBClusterParameterGroup"]:
             changing_params["DBClusterParameterGroupName"] = desired_db_cluster_parameter_group
 
+    desired_db_subnet_group = modify_params.pop("DBSubnetGroupName", None)
+    if desired_db_subnet_group is not None and desired_db_subnet_group != current_cluster.get("DBSubnetGroup"):
+        changing_params["DBSubnetGroupName"] = desired_db_subnet_group
+
     for param in modify_params:
         # describe_db_clusters does not return StorageType for clusters with storage config as "aurora standard"
         if param == "StorageType":
