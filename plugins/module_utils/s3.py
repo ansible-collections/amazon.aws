@@ -1368,8 +1368,10 @@ def calculate_etag(
             return calculate_checksum_with_file(client, parts, bucket, obj, version, filename)
         except (botocore.exceptions.BotoCoreError, botocore.exceptions.ClientError) as e:
             raise AnsibleS3Error(message="Failed to calculate object ETag", exception=e) from e
-    else:  # Compute the MD5 sum normally
-        return f'"{module.md5(filename)}"'
+    else:
+        # module.md5() requires default MD5 even when non-security use is available.
+        digest = module.digest_from_file(filename, md5(usedforsecurity=False))
+        return f'"{digest}"'
 
 
 def calculate_etag_content(

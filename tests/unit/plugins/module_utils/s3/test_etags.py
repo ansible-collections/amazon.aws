@@ -14,6 +14,7 @@ from unittest.mock import patch
 import pytest
 
 from ansible_collections.amazon.aws.plugins.module_utils import s3
+from ansible_collections.amazon.aws.plugins.module_utils.modules import AnsibleAWSModule
 
 try:
     import botocore
@@ -101,13 +102,12 @@ def test_calculate_checksum(m_s3_head_objects, m_s3_md5, use_file, parts, tmp_pa
     m_s3_head_objects.assert_called_once_with(client, parts, s3bucket_name, s3bucket_object, version)
 
 
+@pytest.mark.parametrize("stdin", [{}], indirect=["stdin"])
 @pytest.mark.parametrize("etag_multipart", [True, False])
 @patch("ansible_collections.amazon.aws.plugins.module_utils.s3.calculate_checksum_with_file")
-def test_calculate_etag(m_checksum_file, etag_multipart):
-    module = MagicMock()
+def test_calculate_etag(m_checksum_file, etag_multipart, stdin, tmp_path):
+    module = AnsibleAWSModule(argument_spec={})
     client = MagicMock()
-
-    module.md5.return_value = generate_random_string(32)
 
     s3bucket_name = f"s3-bucket-{generate_random_string(8, False)}"
     s3bucket_object = f"s3-bucket-object-{generate_random_string(8, False)}"
@@ -120,9 +120,12 @@ def test_calculate_etag(m_checksum_file, etag_multipart):
     file_name = generate_random_string(32)
 
     if not etag_multipart:
-        result = s3.calculate_etag(module, file_name, etag, client, s3bucket_name, s3bucket_object, version)
-        assert result == f'"{module.md5.return_value}"'
-        module.md5.assert_called_once_with(file_name)
+        path = tmp_path / file_name
+        path.write_bytes(b"abc")
+        with patch.object(s3, "md5", wraps=s3.md5) as md5:
+            result = s3.calculate_etag(module, str(path), etag, client, s3bucket_name, s3bucket_object, version)
+        md5.assert_called_once_with(usedforsecurity=False)
+        assert result == '"900150983cd24fb0d6963f7d28e17f72"'
     else:
         etag = f'"f20e84ac3d0c33cea77b3f29e3323a09-{parts}"'
         m_checksum_file.return_value = digest
