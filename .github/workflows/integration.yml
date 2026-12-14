@@ -94,8 +94,11 @@ jobs:
           python3 -m pip install -U pip
           # tox-ansible 26.10.0 is the first PyPI release carrying --impact-file
           # (PR #607 / AAP-94164), so the git-main pin is no longer needed.
+          # ACA-7242 PR #21 test: pin finder to the unreleased inventory/connection
+          # impact branch (content-plugin-finder#21, commit 72fd39a) instead of the
+          # released 0.2.0, which does not carry inventory/connection selection.
           python3 -m pip install -U \
-            'content-plugin-finder==0.2.0' \
+            'content-plugin-finder @ git+https://github.com/ansible-community/content-plugin-finder@72fd39ad86255ef5f4ca1de5d185df713d8446f0' \
             'tox>=4.52.1' \
             'tox-ansible==26.11.1'
           python3 -c "import importlib.metadata as m; print('content-plugin-finder', m.version('content-plugin-finder')); print('tox-ansible', m.version('tox-ansible'))"

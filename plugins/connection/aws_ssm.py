@@ -5,6 +5,11 @@
 
 # Based on the ssh connection plugin by Michael DeHaan
 
+# ACA-7242 PR #21 test no-op: touching this connection plugin exercises
+# content-plugin-finder's new inventory/connection impact selection. Expected
+# selection is the 11 connection_aws_ssm_* integration targets, excluding the
+# prior false positives ec2_metadata_facts and lookup_ssm_parameter. No
+# functional change.
 
 from __future__ import annotations
 
