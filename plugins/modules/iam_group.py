@@ -196,7 +196,8 @@ iam_group:
                     sample: test_policy
 """
 
-from typing import Any, NoReturn
+from typing import Any
+from typing import NoReturn
 
 from ansible_collections.amazon.aws.plugins.module_utils.iam import AnsibleIAMError
 from ansible_collections.amazon.aws.plugins.module_utils.iam import IAMErrorHandler
