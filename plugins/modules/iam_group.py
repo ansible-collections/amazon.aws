@@ -197,7 +197,7 @@ iam_group:
 """
 
 from typing import Any
-from typing import NoReturn
+from typing import Optional
 
 from ansible_collections.amazon.aws.plugins.module_utils.iam import AnsibleIAMError
 from ansible_collections.amazon.aws.plugins.module_utils.iam import IAMErrorHandler
@@ -333,38 +333,8 @@ def normalize_diff(buffer: dict) -> dict:
     }
 
 
-def _exit(
-    module: AnsibleAWSModule,
-    changed: bool,
-    diff: dict = None,
-    **kwargs: Any,
-) -> NoReturn:
-    result = {**kwargs, "changed": changed}
-    if module._diff:
-        result["diff"] = normalize_diff(diff)
-    module.exit_json(**result)
-
-
 @IAMErrorHandler.common_error_handler("create group")
-def create_group(connection, module, group_name, path):
-    params = {"GroupName": group_name}
-    if path is not None:
-        params["Path"] = path
-
-    if module.check_mode:
-        # Build predicted after-state for --check --diff
-        after_users = sorted(module.params.get("users") or [])
-        managed_policies = module.params.get("managed_policies") or []
-        after_policies = [
-            {"PolicyArn": arn, "PolicyName": arn.rsplit("/", 1)[-1]}
-            for arn in convert_managed_policy_names_to_arns(connection, managed_policies)
-        ]
-        diff = {
-            "before": {},
-            "after": {"Users": after_users, "Policies": after_policies},
-        }
-        _exit(module=module, changed=True, diff=diff, create_params=params)
-
+def create_group(connection, params: dict) -> dict:
     group = connection.create_group(aws_retry=True, **params)
     if "Users" not in group:
         group["Users"] = []
@@ -372,16 +342,36 @@ def create_group(connection, module, group_name, path):
     return group
 
 
-def create_or_update_group(connection, module, group_info):
+def create_or_update_group(connection: Any, module: AnsibleAWSModule, group_info: Optional[dict]) -> dict:
+    group_name = module.params["name"]
+    path = module.params["path"]
     changed = False
-    is_new_group = not group_info
-    if is_new_group:
-        group_info = create_group(connection, module, module.params["name"], module.params["path"])
-        changed = True
-
     diff = {"before": {}, "after": {}}
-    if module._diff and not is_new_group:
-        diff["before"]["Policies"] = get_attached_policy_list(connection, module.params["name"])
+
+    if not group_info:
+        # Create new group
+        params = {"GroupName": group_name}
+        if path is not None:
+            params["Path"] = path
+        if module.check_mode:
+            result = {"create_params": params, "changed": True}
+            if module._diff:
+                # Build predicted after-state for --check --diff
+                after_users = sorted(module.params.get("users") or [])
+                managed_policies = module.params.get("managed_policies") or []
+                after_policies = [
+                    {"PolicyArn": arn, "PolicyName": arn.rsplit("/", 1)[-1]}
+                    for arn in convert_managed_policy_names_to_arns(connection, managed_policies)
+                ]
+                result["diff"] = {
+                    "before": {},
+                    "after": {"Users": after_users, "Policies": after_policies},
+                }
+            return result
+        group_info = create_group(connection, params)
+        changed = True
+    elif module._diff:
+        diff["before"]["Policies"] = get_attached_policy_list(connection, group_name)
         diff["before"]["Users"] = [user["UserName"] for user in group_info.get("Users", [])]
 
     # Update the path if necessary
@@ -389,7 +379,7 @@ def create_or_update_group(connection, module, group_info):
         connection,
         module,
         group_info,
-        module.params["path"],
+        path,
     )
 
     # Manage managed policies
@@ -429,7 +419,7 @@ def create_or_update_group(connection, module, group_info):
             ]
             diff["after"] = {"Users": list(after_users), "Policies": after_policies}
 
-        _exit(module=module, changed=changed, diff=diff)
+        return {"changed": changed, "diff": diff}
 
     # Refresh group state from AWS after updates
     group_info = get_iam_group(connection, module.params["name"])
@@ -440,36 +430,34 @@ def create_or_update_group(connection, module, group_info):
         diff["after"]["Policies"] = policies
         diff["after"]["Users"] = [user["UserName"] for user in group_info.get("Users", [])]
 
-    _exit(module=module, changed=changed, diff=diff, iam_group=normalize_iam_group(group_info))
+    return {"changed": changed, "diff": diff, "iam_group": normalize_iam_group(group_info)}
 
 
 @IAMErrorHandler.deletion_error_handler("delete group")
-def destroy_group(connection, module, group):
-    diff = {"before": {}, "after": {}}
+def destroy_group(connection: Any, module: AnsibleAWSModule, group: Optional[dict]) -> dict:
     if not group:
-        _exit(module=module, changed=False, diff=diff)
+        return {"changed": False}
 
     group_name = module.params.get("name")
     current_policies_desc = get_attached_policy_list(connection, group_name)
     current_group_members = [user["UserName"] for user in group.get("Users", [])]
 
+    diff = {"before": {}, "after": {}}
     diff["before"] = {
         "Users": current_group_members,
         "Policies": current_policies_desc,
     }
 
-    if module.check_mode:
-        _exit(module=module, changed=True, diff=diff)
+    if not module.check_mode:
+        # Remove any attached policies otherwise deletion fails
+        current_policies = [policy["PolicyArn"] for policy in current_policies_desc]
+        detach_policies(connection, group_name, current_policies)
 
-    # Remove any attached policies otherwise deletion fails
-    current_policies = [policy["PolicyArn"] for policy in current_policies_desc]
-    detach_policies(connection, group_name, current_policies)
+        # Remove any users in the group otherwise deletion fails
+        remove_group_members(connection, group_name, current_group_members)
+        connection.delete_group(aws_retry=True, GroupName=group_name)
 
-    # Remove any users in the group otherwise deletion fails
-    remove_group_members(connection, group_name, current_group_members)
-    connection.delete_group(aws_retry=True, GroupName=group_name)
-
-    _exit(module=module, changed=True, diff=diff)
+    return {"changed": True, "diff": diff}
 
 
 @IAMErrorHandler.list_error_handler("list policies attached to group")
@@ -509,9 +497,13 @@ def main():
         group_name = module.params.get("name")
         existing = get_iam_group(connection, group_name)
         if state == "present":
-            create_or_update_group(connection, module, existing)
+            result = create_or_update_group(connection, module, existing)
         else:
-            destroy_group(connection, module, existing)
+            result = destroy_group(connection, module, existing)
+        diff = result.pop("diff", None)
+        if diff and module._diff:
+            result["diff"] = normalize_diff(diff)
+        module.exit_json(**result)
     except AnsibleIAMError as e:
         module.fail_json_aws_error(e)
 

@@ -27,7 +27,8 @@ EMPTY_STATE = {"Users": [], "Policies": []}
 
 
 def build_module(diff=True, check_mode=False, **params):
-    """An AnsibleAWSModule double whose exit_json terminates, as the real one does."""
+    """An AnsibleAWSModule double. The worker functions return a result dict rather than
+    exiting, so unlike main() these need no exit_json behaviour."""
     module = MagicMock()
     module._diff = diff
     module.check_mode = check_mode
@@ -41,14 +42,16 @@ def build_module(diff=True, check_mode=False, **params):
         "state": "present",
     }
     module.params.update(params)
-    module.exit_json.side_effect = SystemExit(1)
     return module
 
 
-def exit_kwargs(module):
-    """The keyword arguments the module exited with."""
-    module.exit_json.assert_called_once()
-    return module.exit_json.call_args.kwargs
+def seen_diff(result):
+    """The diff a user would see: main() runs the worker's raw diff through normalize_diff().
+
+    The check-mode predictions are built from sets, so the raw lists have no stable order;
+    normalising is what makes them comparable, exactly as it does in production.
+    """
+    return iam_group.normalize_diff(result["diff"])
 
 
 class TestNormalizeDiff:
@@ -102,35 +105,6 @@ class TestNormalizeDiff:
         assert set(result["before"]) == {"Users", "Policies"}
 
 
-class TestExit:
-    def test_omits_diff_when_diff_mode_is_off(self):
-        module = build_module(diff=False)
-
-        with pytest.raises(SystemExit):
-            iam_group._exit(module=module, changed=True, diff={"before": {"Users": ["a"]}, "after": {}}, iam_group={})
-
-        module.exit_json.assert_called_once_with(changed=True, iam_group={})
-
-    def test_includes_normalized_diff_when_diff_mode_is_on(self):
-        module = build_module(diff=True)
-
-        with pytest.raises(SystemExit):
-            iam_group._exit(module=module, changed=False, diff={"before": {"Users": ["b", "a"]}, "after": {}})
-
-        module.exit_json.assert_called_once_with(
-            changed=False,
-            diff={"before": {"Users": ["a", "b"], "Policies": []}, "after": EMPTY_STATE},
-        )
-
-    def test_passes_through_other_result_keys(self):
-        module = build_module(diff=False)
-
-        with pytest.raises(SystemExit):
-            iam_group._exit(module=module, changed=True, diff=None, iam_group={"group_name": GROUP_NAME})
-
-        assert exit_kwargs(module) == {"changed": True, "iam_group": {"group_name": GROUP_NAME}}
-
-
 class TestGetAttachedPolicyList:
     def test_paginates_over_attached_group_policies(self):
         connection = MagicMock()
@@ -145,8 +119,6 @@ class TestGetAttachedPolicyList:
 
 
 class TestMembershipAndPolicyHelpers:
-    """These lost their unused `module` argument; check they still drive the client correctly."""
-
     def test_attach_policies(self):
         connection = MagicMock()
 
@@ -189,54 +161,26 @@ class TestCreateGroup:
         connection = MagicMock()
         connection.create_group.return_value = {"Group": {"GroupName": GROUP_NAME}}
 
-        result = iam_group.create_group(connection, build_module(), GROUP_NAME, None)
+        result = iam_group.create_group(connection, {"GroupName": GROUP_NAME})
 
         connection.create_group.assert_called_once_with(aws_retry=True, GroupName=GROUP_NAME)
         assert result == {"Group": {"GroupName": GROUP_NAME}, "Users": []}
 
-    def test_passes_path_when_supplied(self):
+    def test_passes_params_through(self):
         connection = MagicMock()
         connection.create_group.return_value = {"Group": {"GroupName": GROUP_NAME}}
 
-        iam_group.create_group(connection, build_module(), GROUP_NAME, "/dev/")
+        iam_group.create_group(connection, {"GroupName": GROUP_NAME, "Path": "/dev/"})
 
         connection.create_group.assert_called_once_with(aws_retry=True, GroupName=GROUP_NAME, Path="/dev/")
 
-    def test_check_mode_predicts_after_state_without_calling_aws(self, mocker):
-        mocker.patch(f"{module_name}.convert_managed_policy_names_to_arns", return_value=[ARN_READ])
+    def test_does_not_clobber_users_returned_by_aws(self):
         connection = MagicMock()
-        module = build_module(check_mode=True, users=["zoe", "adam"], managed_policies=["ReadOnlyAccess"])
+        connection.create_group.return_value = {"Group": {"GroupName": GROUP_NAME}, "Users": [{"UserName": "bob"}]}
 
-        with pytest.raises(SystemExit):
-            iam_group.create_group(connection, module, GROUP_NAME, None)
+        result = iam_group.create_group(connection, {"GroupName": GROUP_NAME})
 
-        connection.create_group.assert_not_called()
-        assert exit_kwargs(module) == {
-            "changed": True,
-            "create_params": {"GroupName": GROUP_NAME},
-            "diff": {
-                "before": EMPTY_STATE,
-                "after": {"Users": ["adam", "zoe"], "Policies": [SNAKE_READ]},
-            },
-        }
-
-    def test_check_mode_without_diff_mode_reports_changed_and_create_params(self, mocker):
-        mocker.patch(f"{module_name}.convert_managed_policy_names_to_arns", return_value=[])
-        module = build_module(check_mode=True, diff=False)
-
-        with pytest.raises(SystemExit):
-            iam_group.create_group(MagicMock(), module, GROUP_NAME, None)
-
-        assert exit_kwargs(module) == {"changed": True, "create_params": {"GroupName": GROUP_NAME}}
-
-    def test_check_mode_create_params_include_path(self, mocker):
-        mocker.patch(f"{module_name}.convert_managed_policy_names_to_arns", return_value=[])
-        module = build_module(check_mode=True, diff=False, path="/dev/")
-
-        with pytest.raises(SystemExit):
-            iam_group.create_group(MagicMock(), module, GROUP_NAME, "/dev/")
-
-        assert exit_kwargs(module)["create_params"] == {"GroupName": GROUP_NAME, "Path": "/dev/"}
+        assert result["Users"] == [{"UserName": "bob"}]
 
 
 @pytest.fixture(name="patch_group_updates")
@@ -257,27 +201,49 @@ def fixture_patch_group_updates(mocker):
 
 
 class TestCreateOrUpdateGroup:
-    def test_new_group_reports_empty_before_state(self, patch_group_updates):
-        patch_group_updates["create_group"].return_value = {"Group": {"GroupName": GROUP_NAME}, "Users": []}
-        patch_group_updates["get_iam_group"].return_value = {
-            "Group": {"GroupName": GROUP_NAME},
-            "Users": [{"UserName": "alice"}],
-        }
-        patch_group_updates["get_attached_policy_list"].return_value = [POLICY_READ]
-        module = build_module()
+    def test_returns_an_unnormalized_diff(self, patch_group_updates):
+        # normalize_diff() now runs in main(), so the worker must hand back the raw
+        # boto3-shaped state.
+        patch_group_updates["get_attached_policy_list"].side_effect = [[POLICY_ADMIN], [POLICY_READ]]
+        patch_group_updates["get_iam_group"].return_value = {"Group": {}, "Users": [{"UserName": "bob"}]}
+        group_info = {"Group": {"GroupName": GROUP_NAME}, "Users": [{"UserName": "bob"}]}
 
-        with pytest.raises(SystemExit):
-            iam_group.create_or_update_group(MagicMock(), module, None)
+        result = iam_group.create_or_update_group(MagicMock(), build_module(), group_info)
 
-        result = exit_kwargs(module)
-        assert result["changed"] is True
         assert result["diff"] == {
+            "before": {"Policies": [POLICY_ADMIN], "Users": ["bob"]},
+            "after": {"Policies": [POLICY_READ], "Users": ["bob"]},
+        }
+
+    def test_new_group_reports_empty_before_state(self, patch_group_updates):
+        connection = MagicMock()
+        patch_group_updates["create_group"].return_value = {"Group": {"GroupName": GROUP_NAME}, "Users": []}
+        patch_group_updates["get_iam_group"].return_value = {"Group": {}, "Users": [{"UserName": "alice"}]}
+        patch_group_updates["get_attached_policy_list"].return_value = [POLICY_READ]
+
+        result = iam_group.create_or_update_group(connection, build_module(), None)
+
+        assert result["changed"] is True
+        assert seen_diff(result) == {
             "before": EMPTY_STATE,
             "after": {"Users": ["alice"], "Policies": [SNAKE_READ]},
         }
-        # the before state must not be read back from AWS for a group that did not exist,
-        # so only the post-update refresh reads the attached policies
+        patch_group_updates["create_group"].assert_called_once_with(connection, {"GroupName": GROUP_NAME})
+        # the before state is not read back from AWS for a group that did not exist, so only
+        # the post-update refresh reads the attached policies
         patch_group_updates["get_attached_policy_list"].assert_called_once()
+
+    def test_new_group_passes_path_to_create(self, patch_group_updates):
+        connection = MagicMock()
+        patch_group_updates["create_group"].return_value = {"Group": {"GroupName": GROUP_NAME}, "Users": []}
+        patch_group_updates["get_iam_group"].return_value = {"Group": {}, "Users": []}
+        patch_group_updates["get_attached_policy_list"].return_value = []
+
+        iam_group.create_or_update_group(connection, build_module(path="/dev/"), None)
+
+        patch_group_updates["create_group"].assert_called_once_with(
+            connection, {"GroupName": GROUP_NAME, "Path": "/dev/"}
+        )
 
     def test_existing_group_reports_before_and_after(self, patch_group_updates):
         patch_group_updates["get_attached_policy_list"].side_effect = [[POLICY_ADMIN], [POLICY_READ]]
@@ -286,84 +252,125 @@ class TestCreateOrUpdateGroup:
             "Users": [{"UserName": "alice"}, {"UserName": "bob"}],
         }
         patch_group_updates["ensure_group_members"].return_value = True
-        module = build_module()
         group_info = {"Group": {"GroupName": GROUP_NAME}, "Users": [{"UserName": "bob"}]}
 
-        with pytest.raises(SystemExit):
-            iam_group.create_or_update_group(MagicMock(), module, group_info)
+        result = iam_group.create_or_update_group(MagicMock(), build_module(), group_info)
 
-        result = exit_kwargs(module)
         assert result["changed"] is True
-        assert result["diff"] == {
+        assert seen_diff(result) == {
             "before": {"Users": ["bob"], "Policies": [SNAKE_ADMIN]},
             "after": {"Users": ["alice", "bob"], "Policies": [SNAKE_READ]},
         }
         assert result["iam_group"] == {"normalized": True}
         patch_group_updates["create_group"].assert_not_called()
 
-    def test_no_diff_key_when_diff_mode_is_off(self, patch_group_updates):
+    def test_before_state_is_not_collected_when_diff_mode_is_off(self, patch_group_updates):
         patch_group_updates["get_attached_policy_list"].return_value = [POLICY_READ]
         patch_group_updates["get_iam_group"].return_value = {"Group": {}, "Users": []}
-        module = build_module(diff=False)
 
-        with pytest.raises(SystemExit):
-            iam_group.create_or_update_group(MagicMock(), module, {"Group": {"GroupName": GROUP_NAME}, "Users": []})
+        result = iam_group.create_or_update_group(
+            MagicMock(), build_module(diff=False), {"Group": {"GroupName": GROUP_NAME}, "Users": []}
+        )
 
-        result = exit_kwargs(module)
-        assert "diff" not in result
-        # the extra read used only to build the before state is skipped
+        assert result["diff"] == {"before": {}, "after": {}}
+        # only the post-update refresh reads policies; the before-state read is skipped
         patch_group_updates["get_attached_policy_list"].assert_called_once()
 
-    def test_check_mode_on_existing_group_reports_no_create_params(self, patch_group_updates):
+    def test_unchanged_group_reports_identical_before_and_after(self, patch_group_updates):
+        patch_group_updates["get_attached_policy_list"].side_effect = [[POLICY_READ], [POLICY_READ]]
+        patch_group_updates["get_iam_group"].return_value = {"Group": {}, "Users": [{"UserName": "bob"}]}
+        group_info = {"Group": {"GroupName": GROUP_NAME}, "Users": [{"UserName": "bob"}]}
+
+        result = iam_group.create_or_update_group(MagicMock(), build_module(), group_info)
+
+        assert result["changed"] is False
+        assert seen_diff(result)["before"] == seen_diff(result)["after"]
+
+
+class TestCreateOrUpdateGroupCheckMode:
+    def test_new_group_returns_create_params_and_touches_nothing(self, patch_group_updates):
+        patch_group_updates["convert_managed_policy_names_to_arns"].return_value = [ARN_READ]
+        module = build_module(check_mode=True, users=["zoe", "adam"], managed_policies=["ReadOnlyAccess"])
+
+        result = iam_group.create_or_update_group(MagicMock(), module, None)
+
+        assert result["changed"] is True
+        assert result["create_params"] == {"GroupName": GROUP_NAME}
+        assert seen_diff(result) == {
+            "before": EMPTY_STATE,
+            "after": {"Users": ["adam", "zoe"], "Policies": [SNAKE_READ]},
+        }
+        patch_group_updates["create_group"].assert_not_called()
+        patch_group_updates["get_iam_group"].assert_not_called()
+
+    def test_new_group_create_params_include_path(self, patch_group_updates):
+        module = build_module(check_mode=True, path="/dev/")
+
+        result = iam_group.create_or_update_group(MagicMock(), module, None)
+
+        assert result["create_params"] == {"GroupName": GROUP_NAME, "Path": "/dev/"}
+
+    def test_new_group_without_diff_mode_omits_diff(self, patch_group_updates):
+        module = build_module(check_mode=True, diff=False)
+
+        result = iam_group.create_or_update_group(MagicMock(), module, None)
+
+        assert result == {"changed": True, "create_params": {"GroupName": GROUP_NAME}}
+
+    def test_existing_group_reports_no_create_params(self, patch_group_updates):
         # create_params describes a group that would be created; an update must not claim one.
         patch_group_updates["get_attached_policy_list"].return_value = []
         module = build_module(check_mode=True, path="/dev/")
 
-        with pytest.raises(SystemExit):
-            iam_group.create_or_update_group(MagicMock(), module, {"Group": {"GroupName": GROUP_NAME}, "Users": []})
+        result = iam_group.create_or_update_group(
+            MagicMock(), module, {"Group": {"GroupName": GROUP_NAME}, "Users": []}
+        )
 
-        assert "create_params" not in exit_kwargs(module)
+        assert "create_params" not in result
+
+    def test_existing_group_does_not_read_back_from_aws(self, patch_group_updates):
+        patch_group_updates["get_attached_policy_list"].return_value = []
+        module = build_module(check_mode=True)
+
+        iam_group.create_or_update_group(MagicMock(), module, {"Group": {"GroupName": GROUP_NAME}, "Users": []})
+
+        patch_group_updates["get_iam_group"].assert_not_called()
 
     @pytest.mark.parametrize(
         ("purge_users", "expected_users"),
         [(False, ["bob", "carol"]), (True, ["carol"])],
         ids=["keep-existing", "purge-existing"],
     )
-    def test_check_mode_predicts_membership(self, patch_group_updates, purge_users, expected_users):
+    def test_predicts_membership(self, patch_group_updates, purge_users, expected_users):
         patch_group_updates["get_attached_policy_list"].return_value = []
         patch_group_updates["ensure_group_members"].return_value = True
         module = build_module(check_mode=True, users=["carol"], purge_users=purge_users)
         group_info = {"Group": {"GroupName": GROUP_NAME}, "Users": [{"UserName": "bob"}]}
 
-        with pytest.raises(SystemExit):
-            iam_group.create_or_update_group(MagicMock(), module, group_info)
+        result = iam_group.create_or_update_group(MagicMock(), module, group_info)
 
-        result = exit_kwargs(module)
         assert result["changed"] is True
-        assert result["diff"]["before"]["Users"] == ["bob"]
-        assert result["diff"]["after"]["Users"] == expected_users
-        patch_group_updates["get_iam_group"].assert_not_called()
+        assert seen_diff(result)["before"]["Users"] == ["bob"]
+        assert seen_diff(result)["after"]["Users"] == expected_users
 
     @pytest.mark.parametrize(
         ("purge_policies", "expected_policies"),
         [(False, [SNAKE_ADMIN, SNAKE_READ]), (True, [SNAKE_READ])],
         ids=["keep-existing", "purge-existing"],
     )
-    def test_check_mode_predicts_managed_policies(self, patch_group_updates, purge_policies, expected_policies):
+    def test_predicts_managed_policies(self, patch_group_updates, purge_policies, expected_policies):
         patch_group_updates["get_attached_policy_list"].return_value = [POLICY_ADMIN]
         patch_group_updates["convert_managed_policy_names_to_arns"].return_value = [ARN_READ]
         patch_group_updates["ensure_managed_policies"].return_value = True
         module = build_module(check_mode=True, managed_policies=["ReadOnlyAccess"], purge_policies=purge_policies)
         group_info = {"Group": {"GroupName": GROUP_NAME}, "Users": []}
 
-        with pytest.raises(SystemExit):
-            iam_group.create_or_update_group(MagicMock(), module, group_info)
+        result = iam_group.create_or_update_group(MagicMock(), module, group_info)
 
-        result = exit_kwargs(module)
-        assert result["diff"]["before"]["Policies"] == [SNAKE_ADMIN]
-        assert result["diff"]["after"]["Policies"] == expected_policies
+        assert seen_diff(result)["before"]["Policies"] == [SNAKE_ADMIN]
+        assert seen_diff(result)["after"]["Policies"] == expected_policies
 
-    def test_check_mode_reuses_existing_policy_description(self, patch_group_updates):
+    def test_reuses_existing_policy_description(self, patch_group_updates):
         # A policy already attached keeps the description AWS returned rather than one
         # reconstructed from the ARN.
         attached = {"PolicyName": "AdministratorAccess", "PolicyArn": ARN_ADMIN, "Extra": "kept"}
@@ -372,38 +379,19 @@ class TestCreateOrUpdateGroup:
         module = build_module(check_mode=True, managed_policies=["AdministratorAccess"], purge_policies=True)
         group_info = {"Group": {"GroupName": GROUP_NAME}, "Users": []}
 
-        with pytest.raises(SystemExit):
-            iam_group.create_or_update_group(MagicMock(), module, group_info)
+        result = iam_group.create_or_update_group(MagicMock(), module, group_info)
 
-        assert exit_kwargs(module)["diff"]["after"]["Policies"] == [{**SNAKE_ADMIN, "extra": "kept"}]
-
-    def test_unchanged_group_reports_identical_before_and_after(self, patch_group_updates):
-        patch_group_updates["get_attached_policy_list"].side_effect = [[POLICY_READ], [POLICY_READ]]
-        patch_group_updates["get_iam_group"].return_value = {
-            "Group": {"GroupName": GROUP_NAME},
-            "Users": [{"UserName": "bob"}],
-        }
-        module = build_module()
-        group_info = {"Group": {"GroupName": GROUP_NAME}, "Users": [{"UserName": "bob"}]}
-
-        with pytest.raises(SystemExit):
-            iam_group.create_or_update_group(MagicMock(), module, group_info)
-
-        result = exit_kwargs(module)
-        assert result["changed"] is False
-        assert result["diff"]["before"] == result["diff"]["after"]
+        assert seen_diff(result)["after"]["Policies"] == [{**SNAKE_ADMIN, "extra": "kept"}]
 
 
 class TestDestroyGroup:
-    def test_absent_group_reports_no_change_and_empty_diff(self, mocker):
+    def test_absent_group_reports_no_change_and_no_diff(self, mocker):
         get_policies = mocker.patch(f"{module_name}.get_attached_policy_list")
         connection = MagicMock()
-        module = build_module(state="absent")
 
-        with pytest.raises(SystemExit):
-            iam_group.destroy_group(connection, module, None)
+        result = iam_group.destroy_group(connection, build_module(state="absent"), None)
 
-        assert exit_kwargs(module) == {"changed": False, "diff": {"before": EMPTY_STATE, "after": EMPTY_STATE}}
+        assert result == {"changed": False}
         get_policies.assert_not_called()
         connection.delete_group.assert_not_called()
 
@@ -412,15 +400,14 @@ class TestDestroyGroup:
         detach = mocker.patch(f"{module_name}.detach_policies")
         remove = mocker.patch(f"{module_name}.remove_group_members")
         connection = MagicMock()
-        module = build_module(state="absent", check_mode=True)
         group = {"Group": {"GroupName": GROUP_NAME}, "Users": [{"UserName": "bob"}]}
 
-        with pytest.raises(SystemExit):
-            iam_group.destroy_group(connection, module, group)
+        result = iam_group.destroy_group(connection, build_module(state="absent", check_mode=True), group)
 
-        assert exit_kwargs(module) == {
-            "changed": True,
-            "diff": {"before": {"Users": ["bob"], "Policies": [SNAKE_READ]}, "after": EMPTY_STATE},
+        assert result["changed"] is True
+        assert seen_diff(result) == {
+            "before": {"Users": ["bob"], "Policies": [SNAKE_READ]},
+            "after": EMPTY_STATE,
         }
         detach.assert_not_called()
         remove.assert_not_called()
@@ -431,41 +418,121 @@ class TestDestroyGroup:
         detach = mocker.patch(f"{module_name}.detach_policies")
         remove = mocker.patch(f"{module_name}.remove_group_members")
         connection = MagicMock()
-        module = build_module(state="absent")
         group = {"Group": {"GroupName": GROUP_NAME}, "Users": [{"UserName": "bob"}, {"UserName": "alice"}]}
 
-        with pytest.raises(SystemExit):
-            iam_group.destroy_group(connection, module, group)
+        result = iam_group.destroy_group(connection, build_module(state="absent"), group)
 
         detach.assert_called_once_with(connection, GROUP_NAME, [ARN_READ, ARN_ADMIN])
         remove.assert_called_once_with(connection, GROUP_NAME, ["bob", "alice"])
         connection.delete_group.assert_called_once_with(aws_retry=True, GroupName=GROUP_NAME)
-        assert exit_kwargs(module) == {
-            "changed": True,
-            "diff": {
-                "before": {"Users": ["alice", "bob"], "Policies": [SNAKE_ADMIN, SNAKE_READ]},
-                "after": EMPTY_STATE,
-            },
+        assert result["changed"] is True
+        assert seen_diff(result) == {
+            "before": {"Users": ["alice", "bob"], "Policies": [SNAKE_ADMIN, SNAKE_READ]},
+            "after": EMPTY_STATE,
         }
 
     def test_group_without_users_key(self, mocker):
         mocker.patch(f"{module_name}.get_attached_policy_list", return_value=[])
         mocker.patch(f"{module_name}.detach_policies")
         mocker.patch(f"{module_name}.remove_group_members")
-        module = build_module(state="absent")
+
+        result = iam_group.destroy_group(
+            MagicMock(), build_module(state="absent"), {"Group": {"GroupName": GROUP_NAME}}
+        )
+
+        assert seen_diff(result)["before"] == EMPTY_STATE
+
+
+@pytest.fixture(name="patch_main")
+def fixture_patch_main(mocker):
+    """Wire up main() with every collaborator stubbed."""
+    module = MagicMock()
+    module._diff = True
+    module.params = {"name": GROUP_NAME, "path": None, "state": "present"}
+    module.exit_json.side_effect = SystemExit(0)
+    module.fail_json.side_effect = SystemExit(1)
+    mocker.patch(f"{module_name}.AnsibleAWSModule", return_value=module)
+    mocker.patch(f"{module_name}.validate_iam_identifiers", return_value=None)
+    return {
+        "module": module,
+        "get_iam_group": mocker.patch(f"{module_name}.get_iam_group", return_value={"Group": {}}),
+        "create_or_update_group": mocker.patch(f"{module_name}.create_or_update_group"),
+        "destroy_group": mocker.patch(f"{module_name}.destroy_group"),
+    }
+
+
+class TestMain:
+    """main() owns the normalize-then-exit step that _exit() used to own."""
+
+    def test_normalizes_the_diff_before_exiting(self, patch_main):
+        module = patch_main["module"]
+        patch_main["create_or_update_group"].return_value = {
+            "changed": True,
+            "diff": {"before": {"Users": ["zoe", "adam"], "Policies": [POLICY_READ]}, "after": {}},
+            "iam_group": {"group_name": GROUP_NAME},
+        }
 
         with pytest.raises(SystemExit):
-            iam_group.destroy_group(MagicMock(), module, {"Group": {"GroupName": GROUP_NAME}})
+            iam_group.main()
 
-        assert exit_kwargs(module)["diff"]["before"] == EMPTY_STATE
+        module.exit_json.assert_called_once_with(
+            changed=True,
+            iam_group={"group_name": GROUP_NAME},
+            diff={"before": {"Users": ["adam", "zoe"], "Policies": [SNAKE_READ]}, "after": EMPTY_STATE},
+        )
 
-    def test_no_diff_key_when_diff_mode_is_off(self, mocker):
-        mocker.patch(f"{module_name}.get_attached_policy_list", return_value=[POLICY_READ])
-        mocker.patch(f"{module_name}.detach_policies")
-        mocker.patch(f"{module_name}.remove_group_members")
-        module = build_module(state="absent", diff=False)
+    def test_drops_the_diff_when_diff_mode_is_off(self, patch_main):
+        module = patch_main["module"]
+        module._diff = False
+        patch_main["create_or_update_group"].return_value = {
+            "changed": True,
+            "diff": {"before": {"Users": ["bob"]}, "after": {}},
+        }
 
         with pytest.raises(SystemExit):
-            iam_group.destroy_group(MagicMock(), module, {"Group": {"GroupName": GROUP_NAME}, "Users": []})
+            iam_group.main()
 
-        assert exit_kwargs(module) == {"changed": True}
+        module.exit_json.assert_called_once_with(changed=True)
+
+    def test_result_without_a_diff_key_exits_unchanged(self, patch_main):
+        module = patch_main["module"]
+        module.params["state"] = "absent"
+        patch_main["destroy_group"].return_value = {"changed": False}
+
+        with pytest.raises(SystemExit):
+            iam_group.main()
+
+        module.exit_json.assert_called_once_with(changed=False)
+
+    def test_state_absent_routes_to_destroy_group(self, patch_main):
+        module = patch_main["module"]
+        module.params["state"] = "absent"
+        patch_main["destroy_group"].return_value = {"changed": True, "diff": {"before": {}, "after": {}}}
+
+        with pytest.raises(SystemExit):
+            iam_group.main()
+
+        patch_main["destroy_group"].assert_called_once()
+        patch_main["create_or_update_group"].assert_not_called()
+
+    def test_invalid_identifier_fails_before_calling_aws(self, patch_main, mocker):
+        mocker.patch(f"{module_name}.validate_iam_identifiers", return_value="bad name")
+        module = patch_main["module"]
+
+        with pytest.raises(SystemExit):
+            iam_group.main()
+
+        module.fail_json.assert_called_once_with(msg="bad name")
+        patch_main["create_or_update_group"].assert_not_called()
+
+    def test_iam_errors_are_reported_through_fail_json_aws_error(self, patch_main):
+        module = patch_main["module"]
+        module.fail_json_aws_error.side_effect = SystemExit(1)
+        error = iam_group.AnsibleIAMError(message="boom")
+        patch_main["create_or_update_group"].side_effect = error
+
+        with pytest.raises(SystemExit):
+            iam_group.main()
+
+        module.fail_json_aws_error.assert_called_once_with(error)
+        module.exit_json.assert_not_called()
