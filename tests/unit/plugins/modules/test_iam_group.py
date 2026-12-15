@@ -213,20 +213,30 @@ class TestCreateGroup:
         connection.create_group.assert_not_called()
         assert exit_kwargs(module) == {
             "changed": True,
+            "create_params": {"GroupName": GROUP_NAME},
             "diff": {
                 "before": EMPTY_STATE,
                 "after": {"Users": ["adam", "zoe"], "Policies": [SNAKE_READ]},
             },
         }
 
-    def test_check_mode_without_diff_mode_reports_only_changed(self, mocker):
+    def test_check_mode_without_diff_mode_reports_changed_and_create_params(self, mocker):
         mocker.patch(f"{module_name}.convert_managed_policy_names_to_arns", return_value=[])
         module = build_module(check_mode=True, diff=False)
 
         with pytest.raises(SystemExit):
             iam_group.create_group(MagicMock(), module, GROUP_NAME, None)
 
-        assert exit_kwargs(module) == {"changed": True}
+        assert exit_kwargs(module) == {"changed": True, "create_params": {"GroupName": GROUP_NAME}}
+
+    def test_check_mode_create_params_include_path(self, mocker):
+        mocker.patch(f"{module_name}.convert_managed_policy_names_to_arns", return_value=[])
+        module = build_module(check_mode=True, diff=False, path="/dev/")
+
+        with pytest.raises(SystemExit):
+            iam_group.create_group(MagicMock(), module, GROUP_NAME, "/dev/")
+
+        assert exit_kwargs(module)["create_params"] == {"GroupName": GROUP_NAME, "Path": "/dev/"}
 
 
 @pytest.fixture(name="patch_group_updates")
@@ -303,6 +313,16 @@ class TestCreateOrUpdateGroup:
         assert "diff" not in result
         # the extra read used only to build the before state is skipped
         patch_group_updates["get_attached_policy_list"].assert_called_once()
+
+    def test_check_mode_on_existing_group_reports_no_create_params(self, patch_group_updates):
+        # create_params describes a group that would be created; an update must not claim one.
+        patch_group_updates["get_attached_policy_list"].return_value = []
+        module = build_module(check_mode=True, path="/dev/")
+
+        with pytest.raises(SystemExit):
+            iam_group.create_or_update_group(MagicMock(), module, {"Group": {"GroupName": GROUP_NAME}, "Users": []})
+
+        assert "create_params" not in exit_kwargs(module)
 
     @pytest.mark.parametrize(
         ("purge_users", "expected_users"),

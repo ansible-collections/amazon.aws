@@ -429,6 +429,8 @@ def create_or_update_group(connection, module, group_info):
             ]
             diff["after"] = {"Users": list(after_users), "Policies": after_policies}
 
+        _exit(module=module, changed=changed, diff=diff)
+
     # Refresh group state from AWS after updates
     group_info = get_iam_group(connection, module.params["name"])
     policies = get_attached_policy_list(connection, module.params["name"])
