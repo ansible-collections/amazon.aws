@@ -120,6 +120,7 @@ options:
     version_added_collection: community.aws
 notes:
   - Support for O(tags) and O(purge_tags) was added in release 2.1.0.
+  - Support for diff mode was added in version 12.3.0.
 extends_documentation_fragment:
   - amazon.aws.common.modules
   - amazon.aws.region.modules
@@ -230,6 +231,11 @@ user:
                     sample: test_policy
 """
 
+from datetime import datetime
+from datetime import timezone
+from typing import Any
+from typing import Optional
+
 from ansible.module_utils.common.dict_transformations import camel_dict_to_snake_dict
 
 from ansible_collections.amazon.aws.plugins.module_utils.iam import AnsibleIAMError
@@ -242,6 +248,7 @@ from ansible_collections.amazon.aws.plugins.module_utils.modules import AnsibleA
 from ansible_collections.amazon.aws.plugins.module_utils.retries import AWSRetry
 from ansible_collections.amazon.aws.plugins.module_utils.tagging import ansible_dict_to_boto3_tag_list
 from ansible_collections.amazon.aws.plugins.module_utils.tagging import compare_aws_tags
+from ansible_collections.amazon.aws.plugins.module_utils.transformation import boto3_resource_to_ansible_dict
 
 
 @IAMErrorHandler.common_error_handler("wait for IAM user creation")
@@ -265,20 +272,8 @@ def wait_iam_exists(connection, module):
 
 
 @IAMErrorHandler.common_error_handler("create user")
-def create_user(connection, module, user_name, path, boundary, tags):
-    params = {"UserName": user_name}
-    if path:
-        params["Path"] = path
-    if boundary:
-        params["PermissionsBoundary"] = boundary
-    if tags:
-        params["Tags"] = ansible_dict_to_boto3_tag_list(tags)
-
-    if module.check_mode:
-        module.exit_json(changed=True, create_params=params)
-
+def create_user(connection, **params):
     user = connection.create_user(aws_retry=True, **params)["User"]
-
     return normalize_iam_user(user)
 
 
@@ -478,30 +473,59 @@ def ensure_path(connection, check_mode, user, user_name, path):
     return True
 
 
-def create_or_update_user(connection, module):
+def create_or_update_user(connection: Any, module: AnsibleAWSModule, user: Optional[dict]) -> dict:
     user_name = module.params.get("name")
+    path = module.params.get("path")
+    tags = module.params.get("tags")
 
     changed = False
     new_user = False
-    user = get_iam_user(connection, user_name)
 
     boundary = module.params.get("boundary")
     if boundary:
-        boundary = convert_managed_policy_names_to_arns(connection, [module.params.get("boundary")])[0]
+        boundary = convert_managed_policy_names_to_arns(connection, [boundary])[0]
 
+    diff = {"before": {}, "after": {}}
     if user is None:
-        user = create_user(
-            connection,
-            module,
-            user_name,
-            module.params.get("path"),
-            boundary,
-            module.params.get("tags"),
-        )
+        # create user
+        params = {"UserName": user_name}
+        if path:
+            params["Path"] = path
+        if boundary:
+            params["PermissionsBoundary"] = boundary
+        if tags:
+            params["Tags"] = ansible_dict_to_boto3_tag_list(tags)
+
+        if module.check_mode:
+            result = {"changed": True, "create_params": params}
+            if module._diff:
+                # Build predicted after-state for --check --diff
+                result["diff"] = {
+                    "before": {},
+                    "after": {
+                        "arn": "",
+                        "create_date": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                        "user_id": "",
+                        "user_name": user_name,
+                        "path": path,
+                        "tags": tags,
+                        "attached_policies": [
+                            {"PolicyArn": arn, "PolicyName": arn.rsplit("/", 1)[-1]}
+                            for arn in convert_managed_policy_names_to_arns(connection, module.params.get("managed_policies") or [])
+                        ]
+                    },
+                }
+            return result
+
+        user = create_user(connection, **params)
         changed = True
-        # Wait for user to be fully available before continuing
         wait_iam_exists(connection, module)
         new_user = True
+    elif module._diff:
+        diff["before"] = {
+            **user,
+            "attached_policies": _list_attached_policies(connection, user_name),
+        }
 
     profile_changed, login_profile = ensure_login_profile(
         connection,
@@ -575,7 +599,10 @@ def create_or_update_user(connection, module):
         )
         pass
 
-    module.exit_json(changed=changed, user=user)
+    if module._diff:
+        diff["after"] = user
+
+    return {"changed":changed, "user": user, "diff": diff}
 
 
 @IAMErrorHandler.deletion_error_handler("delete access key")
@@ -714,24 +741,29 @@ def remove_from_all_groups(connection, check_mode, user_name):
 
 
 @IAMErrorHandler.deletion_error_handler("delete user")
-def delete_user(connection, check_mode, user_name):
-    if check_mode:
-        return True
+def delete_user(connection, user_name):
     connection.delete_user(aws_retry=True, UserName=user_name)
-    return True
 
 
-def destroy_user(connection, module):
+def destroy_user(connection: Any, module: AnsibleAWSModule, user: Optional[dict]) -> dict:
     user_name = module.params.get("name")
-
-    user = get_iam_user(connection, user_name)
     # User is not present
     if not user:
-        module.exit_json(changed=False)
+        return {"changed": False}
+
+    result = {"changed": True}
+    if module._diff:
+        result["diff"] = {
+            "before": {
+                **user,
+                "attached_policies": _list_attached_policies(connection, user_name),
+            },
+            "after": {},
+        }
 
     # Check mode means we would remove this user
     if module.check_mode:
-        module.exit_json(changed=True)
+        return result
 
     # Prior to removing the user we need to remove all of the related resources, or deletion will
     # fail.
@@ -758,8 +790,31 @@ def destroy_user(connection, module):
     detach_all_policies(connection, module.check_mode, user_name)
     delete_inline_policies(connection, module.check_mode, user_name)
     remove_from_all_groups(connection, module.check_mode, user_name)
-    changed = delete_user(connection, module.check_mode, user_name)
-    module.exit_json(changed=changed)
+    delete_user(connection, module.check_mode, user_name)
+    return result
+
+
+def normalize_diff(buffer: dict) -> dict:
+    """Sort diff elements and snake_case dictionary values."""
+
+    def _normalize_state(state: dict) -> dict:
+        return {
+            "Users": sorted(state.get("Users", [])),
+            "Policies": [
+                # Attached managed policies don't carry Tags, and normalize_iam_group()
+                # omits the key for the same reason, so keep the diff consistent with it.
+                boto3_resource_to_ansible_dict(policy, force_tags=False)
+                for policy in sorted(
+                    state.get("Policies", []),
+                    key=lambda p: p.get("PolicyName") or "",
+                )
+            ],
+        }
+
+    return {
+        "before": _normalize_state(buffer.get("before") or {}),
+        "after": _normalize_state(buffer.get("after") or {}),
+    }
 
 
 def main():
@@ -798,10 +853,15 @@ def main():
     state = module.params.get("state")
 
     try:
+        user = get_iam_user(connection, module.params.get("name"))
         if state == "present":
-            create_or_update_user(connection, module)
+            result = create_or_update_user(connection, module, user)
         else:
-            destroy_user(connection, module)
+            result = destroy_user(connection, module, user)
+        diff = result.pop("diff", None)
+        if diff and module._diff:
+            result["diff"] = normalize_diff(diff)
+        module.exit_json(**result)
     except AnsibleIAMError as e:
         module.fail_json_aws_error(e)
 
