@@ -22,7 +22,7 @@ description:
     U(https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/resolver-dns-firewall.html) and
     the B(AssociateFirewallRuleGroup) API
     U(https://docs.aws.amazon.com/Route53/latest/APIReference/API_route53resolver_AssociateFirewallRuleGroup.html).
-version_added: 13.0.0
+version_added: 12.3.0
 options:
   state:
     description:
