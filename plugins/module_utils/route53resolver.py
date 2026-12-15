@@ -69,7 +69,9 @@ def get_firewall_rule_group_tags(client: ClientType, resource_arn: str) -> dict:
 
 @Route53ResolverErrorHandler.common_error_handler("create DNS Firewall rule group {name}")
 @AWSRetry.jittered_backoff()
-def create_firewall_rule_group(client: ClientType, name: str, creator_request_id: str, tags: dict | None = None) -> dict:
+def create_firewall_rule_group(
+    client: ClientType, name: str, creator_request_id: str, tags: dict | None = None
+) -> dict:
     """
     Creates a new Route 53 Resolver DNS Firewall rule group.
     """
