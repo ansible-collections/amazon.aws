@@ -204,11 +204,17 @@ def create_or_update_role(module: AnsibleAWSModule, client: Any) -> None:
     # check existing role
     iam_roles = list_iam_roles(client, path=f"/aws-service-role/{service_name}/")
 
-    def _matches_role_name(role, custom_suffix):
-        role_name = role.get("RoleName", "")
+    def _matches_role_name(role_name, custom_suffix):
+        """Identify a service-linked role by its custom suffix.
+
+        AWS appends ``_<CustomSuffix>`` to the service's default role name, and the default
+        names never contain an underscore themselves, so the first underscore is the
+        separator. CustomSuffix may contain underscores, so split on the first one only.
+        """
+        _base, separator, suffix = role_name.partition("_")
         if custom_suffix:
-            return role_name.endswith(f"_{custom_suffix}")
-        return "_" not in role_name
+            return suffix == custom_suffix
+        return not separator
 
     existing = next(
         (role for role in iam_roles if _matches_role_name(role, custom_suffix)),
@@ -227,14 +233,11 @@ def create_or_update_role(module: AnsibleAWSModule, client: Any) -> None:
             params["diff"] = {
                 "after": {},
                 "before": {
-                    "arn": "arn:aws:iam::966509639900:role/aws-service-role/autoscaling.amazonaws.com/AWSServiceRoleForAutoScaling_22be5acf5224",
                     "assume_role_policy_document": {},
                     "create_date": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-                    "max_session_duration": 0,
                     "path": f"/aws-service-role/{service_name}/",
-                    "role_id": "000000000000000000000000",
-                    "role_last_used": {},
                     "tags": tags,
+                    "description": module.params.get("description") or "",
                 },
             }
         module.exit_json(
