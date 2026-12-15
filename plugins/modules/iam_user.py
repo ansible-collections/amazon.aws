@@ -234,6 +234,7 @@ user:
 from datetime import datetime
 from datetime import timezone
 from typing import Any
+from typing import List
 from typing import Optional
 
 from ansible.module_utils.common.dict_transformations import camel_dict_to_snake_dict
@@ -473,6 +474,79 @@ def ensure_path(connection, check_mode, user, user_name, path):
     return True
 
 
+def predict_attached_policies(
+    current_policies: List[dict], target_arns: Optional[List[str]], purge_policies: bool
+) -> List[dict]:
+    """The attached policies as ensure_managed_policies() would leave them.
+
+    Mirrors that function: with O(managed_policies) unset nothing is touched; otherwise the
+    requested policies are attached, and when purging anything outside the request is
+    detached. Policies already attached keep the description AWS returned; newly requested
+    ones are described from their ARN, since AWS has not been asked for them.
+    """
+    if target_arns is None:
+        return list(current_policies)
+
+    known = {policy["PolicyArn"]: policy for policy in current_policies}
+    kept_arns = set(target_arns) if purge_policies else set(known) | set(target_arns)
+
+    return [known.get(arn, {"PolicyArn": arn, "PolicyName": arn.rsplit("/", 1)[-1]}) for arn in kept_arns]
+
+
+def predict_user_tags(current_tags: Optional[dict], new_tags: Optional[dict], purge_tags: bool) -> dict:
+    """The tags as ensure_user_tags() would leave them.
+
+    Reuses compare_aws_tags() so the prediction inherits its rules, including that
+    reserved ``aws:`` tags are never purged.
+    """
+    current_tags = current_tags or {}
+    if new_tags is None:
+        return dict(current_tags)
+
+    tags_to_add, tags_to_remove = compare_aws_tags(current_tags, new_tags, purge_tags=purge_tags)
+
+    predicted = {key: value for key, value in current_tags.items() if key not in tags_to_remove}
+    predicted.update(tags_to_add)
+    return predicted
+
+
+def predict_user(
+    connection: Any, module: AnsibleAWSModule, user: dict, current_policies: List[dict], boundary: Optional[str]
+) -> dict:
+    """The user as the ensure_* helpers would leave it, without mutating AWS.
+
+    Only fields the module manages are predicted; everything else is carried over from the
+    user AWS returned.
+    """
+    managed_policies = module.params.get("managed_policies")
+    target_arns = (
+        None if managed_policies is None else convert_managed_policy_names_to_arns(connection, managed_policies)
+    )
+    policies = predict_attached_policies(current_policies, target_arns, module.params.get("purge_policies"))
+
+    predicted = {
+        **user,
+        "tags": predict_user_tags(user.get("tags"), module.params.get("tags"), module.params.get("purge_tags")),
+    }
+
+    path = module.params.get("path")
+    if path is not None:
+        predicted["path"] = path
+
+    if boundary is not None:
+        if boundary == "":
+            predicted.pop("permissions_boundary", None)
+        else:
+            predicted["permissions_boundary"] = {
+                "permissions_boundary_type": "Policy",
+                "permissions_boundary_arn": boundary,
+            }
+
+    # match the non-check-mode path, which snake_cases the policies onto the user
+    predicted.update(camel_dict_to_snake_dict({"attached_policies": policies}))
+    return predicted
+
+
 def create_or_update_user(connection: Any, module: AnsibleAWSModule, user: Optional[dict]) -> dict:
     user_name = module.params.get("name")
     path = module.params.get("path")
@@ -480,6 +554,7 @@ def create_or_update_user(connection: Any, module: AnsibleAWSModule, user: Optio
 
     changed = False
     new_user = False
+    current_policies: List[dict] = []
 
     boundary = module.params.get("boundary")
     if boundary:
@@ -511,8 +586,10 @@ def create_or_update_user(connection: Any, module: AnsibleAWSModule, user: Optio
                         "tags": tags,
                         "attached_policies": [
                             {"PolicyArn": arn, "PolicyName": arn.rsplit("/", 1)[-1]}
-                            for arn in convert_managed_policy_names_to_arns(connection, module.params.get("managed_policies") or [])
-                        ]
+                            for arn in convert_managed_policy_names_to_arns(
+                                connection, module.params.get("managed_policies") or []
+                            )
+                        ],
                     },
                 }
             return result
@@ -521,11 +598,11 @@ def create_or_update_user(connection: Any, module: AnsibleAWSModule, user: Optio
         changed = True
         wait_iam_exists(connection, module)
         new_user = True
-    elif module._diff:
-        diff["before"] = {
-            **user,
-            "attached_policies": _list_attached_policies(connection, user_name),
-        }
+    elif module._diff or module.check_mode:
+        # needed for the before state, and to predict the after state in check mode
+        current_policies = _list_attached_policies(connection, user_name)
+        if module._diff:
+            diff["before"] = {**user, "attached_policies": current_policies}
 
     profile_changed, login_profile = ensure_login_profile(
         connection,
@@ -580,7 +657,14 @@ def create_or_update_user(connection: Any, module: AnsibleAWSModule, user: Optio
     )
 
     if module.check_mode:
-        module.exit_json(changed=changed)
+        # Nothing was applied, so report the state the ensure_* helpers would have produced
+        # rather than the state AWS is still in.
+        predicted = predict_user(connection, module, user, current_policies, boundary)
+        result = {"changed": changed, "user": predicted}
+        if module._diff:
+            diff["after"] = predicted
+            result["diff"] = diff
+        return result
 
     # Get the user again
     user = get_iam_user(connection, user_name)
@@ -602,7 +686,7 @@ def create_or_update_user(connection: Any, module: AnsibleAWSModule, user: Optio
     if module._diff:
         diff["after"] = user
 
-    return {"changed":changed, "user": user, "diff": diff}
+    return {"changed": changed, "user": user, "diff": diff}
 
 
 @IAMErrorHandler.deletion_error_handler("delete access key")
@@ -790,30 +874,39 @@ def destroy_user(connection: Any, module: AnsibleAWSModule, user: Optional[dict]
     detach_all_policies(connection, module.check_mode, user_name)
     delete_inline_policies(connection, module.check_mode, user_name)
     remove_from_all_groups(connection, module.check_mode, user_name)
-    delete_user(connection, module.check_mode, user_name)
+    delete_user(connection, user_name)
     return result
 
 
 def normalize_diff(buffer: dict) -> dict:
-    """Sort diff elements and snake_case dictionary values."""
+    """Snake_case and sort the attached policies on each side of the diff.
 
-    def _normalize_state(state: dict) -> dict:
+    The user dictionaries are already in Ansible's snake_case format, but the attached
+    policies are spliced in straight from list_attached_user_policies(), so they arrive
+    boto3-shaped and in whatever order AWS returned them. Snake_casing first means a side
+    that has already been converted normalizes identically, and sorting by name keeps the
+    two sides comparable.
+    """
+
+    def _normalize_state(state: Optional[dict]) -> dict:
+        if not state:
+            return {}
+        policies = state.get("attached_policies")
+        if policies is None:
+            return dict(state)
         return {
-            "Users": sorted(state.get("Users", [])),
-            "Policies": [
-                # Attached managed policies don't carry Tags, and normalize_iam_group()
-                # omits the key for the same reason, so keep the diff consistent with it.
-                boto3_resource_to_ansible_dict(policy, force_tags=False)
-                for policy in sorted(
-                    state.get("Policies", []),
-                    key=lambda p: p.get("PolicyName") or "",
-                )
-            ],
+            **state,
+            # Attached managed policies don't carry Tags, and normalize_iam_user() omits
+            # the key for the same reason, so keep the diff consistent with it.
+            "attached_policies": sorted(
+                (boto3_resource_to_ansible_dict(policy, force_tags=False) for policy in policies),
+                key=lambda policy: policy.get("policy_name") or "",
+            ),
         }
 
     return {
-        "before": _normalize_state(buffer.get("before") or {}),
-        "after": _normalize_state(buffer.get("after") or {}),
+        "before": _normalize_state(buffer.get("before")),
+        "after": _normalize_state(buffer.get("after")),
     }
 
 
