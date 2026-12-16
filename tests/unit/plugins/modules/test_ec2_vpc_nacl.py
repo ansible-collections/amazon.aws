@@ -161,6 +161,18 @@ class TestSnapshotAndDesiredState:
         assert normalized["egress"] == [ALL_EGRESS]
         assert normalized["subnets"] == ["subnet-aaa", "subnet-bbb"]
 
+    def test_desired_state_keeps_documented_six_element_icmp_rule(self):
+        # Docs use a 6-element ICMP list; check-mode prediction must retain type/code.
+        module = MagicMock()
+        module.params = {
+            "ingress": [[300, "icmp", "allow", "0.0.0.0/0", 0, 8]],
+            "egress": [],
+        }
+
+        desired = ec2_vpc_nacl.desired_nacl_state(module, [])
+
+        assert desired["ingress"] == [ICMP_RULE]
+
 
 class TestMain:
     def test_normalizes_diff_before_exiting(self, mocker):

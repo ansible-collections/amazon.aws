@@ -142,6 +142,52 @@
 
     # ============================================================
 
+    - name: Update subnet associations (CHECK MODE + DIFF)
+      amazon.aws.ec2_vpc_nacl:
+        vpc_id: "{{ vpc_id }}"
+        name: "{{ nacl_name }}"
+        subnets: "{{ [subnet_ids[0]] }}"
+        tags:
+          Created_by: "Ansible test {{ resource_prefix }}"
+        ingress:
+          - [100, "tcp", "allow", "0.0.0.0/0", !!null "", !!null "", 22, 22]
+        egress: []
+        state: present
+      register: check_mode_result
+      check_mode: true
+      diff: true
+
+    - ansible.builtin.assert:
+        that:
+          - check_mode_result.changed
+          - check_mode_result.diff.before.subnets | length == 2
+          - check_mode_result.diff.after.subnets | length == 1
+          - check_mode_result.diff.after.subnets | sort == [subnet_ids[0]] | sort
+
+    - name: Update subnet associations (DIFF)
+      amazon.aws.ec2_vpc_nacl:
+        vpc_id: "{{ vpc_id }}"
+        name: "{{ nacl_name }}"
+        subnets: "{{ [subnet_ids[0]] }}"
+        tags:
+          Created_by: "Ansible test {{ resource_prefix }}"
+        ingress:
+          - [100, "tcp", "allow", "0.0.0.0/0", !!null "", !!null "", 22, 22]
+        egress: []
+        state: present
+      register: result
+      diff: true
+
+    - ansible.builtin.assert:
+        that:
+          - result.changed
+          - result.diff.before.subnets | length == 2
+          - result.diff.after.subnets | length == 1
+          - result.diff.after.subnets | sort == check_mode_result.diff.after.subnets | sort
+          - result.diff.after.subnets | sort == [subnet_ids[0]] | sort
+
+    # ============================================================
+
     - name: Delete the network ACL (CHECK MODE + DIFF)
       amazon.aws.ec2_vpc_nacl:
         vpc_id: "{{ vpc_id }}"
