@@ -23,7 +23,7 @@ POLICY_READ = {"PolicyName": "ReadOnlyAccess", "PolicyArn": ARN_READ}
 SNAKE_ADMIN = {"policy_name": "AdministratorAccess", "policy_arn": ARN_ADMIN}
 SNAKE_READ = {"policy_name": "ReadOnlyAccess", "policy_arn": ARN_READ}
 
-EMPTY_STATE = {"Users": [], "Policies": []}
+EMPTY_STATE = {"users": [], "policies": []}
 
 
 def build_module(diff=True, check_mode=False, **params):
@@ -56,24 +56,24 @@ def seen_diff(result):
 
 class TestNormalizeDiff:
     def test_sorts_users_on_both_sides(self):
-        result = iam_group.normalize_diff({"before": {"Users": ["zoe", "adam"]}, "after": {"Users": ["carol", "bob"]}})
+        result = iam_group.normalize_diff({"before": {"users": ["zoe", "adam"]}, "after": {"users": ["carol", "bob"]}})
 
-        assert result["before"]["Users"] == ["adam", "zoe"]
-        assert result["after"]["Users"] == ["bob", "carol"]
+        assert result["before"]["users"] == ["adam", "zoe"]
+        assert result["after"]["users"] == ["bob", "carol"]
 
     def test_sorts_policies_by_name_and_snake_cases_them(self):
-        result = iam_group.normalize_diff({"before": {"Policies": [POLICY_READ, POLICY_ADMIN]}, "after": {}})
+        result = iam_group.normalize_diff({"before": {"policies": [POLICY_READ, POLICY_ADMIN]}, "after": {}})
 
-        assert result["before"]["Policies"] == [SNAKE_ADMIN, SNAKE_READ]
+        assert result["before"]["policies"] == [SNAKE_ADMIN, SNAKE_READ]
 
     def test_policy_without_a_name_does_not_raise(self):
         # normalize_diff sorts on `p.get("PolicyName") or ""`; a policy dict built from an
         # ARN alone must not blow up the sort.
         result = iam_group.normalize_diff(
-            {"before": {"Policies": [POLICY_READ, {"PolicyArn": ARN_ADMIN, "PolicyName": None}]}, "after": {}}
+            {"before": {"policies": [POLICY_READ, {"PolicyArn": ARN_ADMIN, "PolicyName": None}]}, "after": {}}
         )
 
-        assert result["before"]["Policies"] == [
+        assert result["before"]["policies"] == [
             {"policy_arn": ARN_ADMIN, "policy_name": None},
             SNAKE_READ,
         ]
@@ -82,9 +82,9 @@ class TestNormalizeDiff:
         # Attached managed policies don't support tags, so normalize_diff must pass
         # force_tags=False to stay consistent with normalize_iam_group(), which does the
         # same for the iam_group return value.
-        result = iam_group.normalize_diff({"before": {"Policies": [POLICY_READ]}, "after": {}})
+        result = iam_group.normalize_diff({"before": {"policies": [POLICY_READ]}, "after": {}})
 
-        assert "tags" not in result["before"]["Policies"][0]
+        assert "tags" not in result["before"]["policies"][0]
 
     @pytest.mark.parametrize(
         "buffer",
@@ -92,7 +92,7 @@ class TestNormalizeDiff:
             {},
             {"before": {}, "after": {}},
             {"before": None, "after": None},
-            {"before": {"Users": [], "Policies": []}, "after": {}},
+            {"before": {"users": [], "policies": []}, "after": {}},
         ],
         ids=["empty", "empty-states", "none-states", "explicit-empty"],
     )
@@ -100,9 +100,9 @@ class TestNormalizeDiff:
         assert iam_group.normalize_diff(buffer) == {"before": EMPTY_STATE, "after": EMPTY_STATE}
 
     def test_only_users_and_policies_are_reported(self):
-        result = iam_group.normalize_diff({"before": {"Users": [], "Policies": [], "Path": "/dev/"}, "after": {}})
+        result = iam_group.normalize_diff({"before": {"users": [], "policies": [], "Path": "/dev/"}, "after": {}})
 
-        assert set(result["before"]) == {"Users", "Policies"}
+        assert set(result["before"]) == {"users", "policies"}
 
 
 class TestGetAttachedPolicyList:
@@ -211,8 +211,8 @@ class TestCreateOrUpdateGroup:
         result = iam_group.create_or_update_group(MagicMock(), build_module(), group_info)
 
         assert result["diff"] == {
-            "before": {"Policies": [POLICY_ADMIN], "Users": ["bob"]},
-            "after": {"Policies": [POLICY_READ], "Users": ["bob"]},
+            "before": {"policies": [POLICY_ADMIN], "users": ["bob"]},
+            "after": {"policies": [POLICY_READ], "users": ["bob"]},
         }
 
     def test_new_group_reports_empty_before_state(self, patch_group_updates):
@@ -226,7 +226,7 @@ class TestCreateOrUpdateGroup:
         assert result["changed"] is True
         assert seen_diff(result) == {
             "before": EMPTY_STATE,
-            "after": {"Users": ["alice"], "Policies": [SNAKE_READ]},
+            "after": {"users": ["alice"], "policies": [SNAKE_READ]},
         }
         patch_group_updates["create_group"].assert_called_once_with(connection, {"GroupName": GROUP_NAME})
         # the before state is not read back from AWS for a group that did not exist, so only
@@ -258,8 +258,8 @@ class TestCreateOrUpdateGroup:
 
         assert result["changed"] is True
         assert seen_diff(result) == {
-            "before": {"Users": ["bob"], "Policies": [SNAKE_ADMIN]},
-            "after": {"Users": ["alice", "bob"], "Policies": [SNAKE_READ]},
+            "before": {"users": ["bob"], "policies": [SNAKE_ADMIN]},
+            "after": {"users": ["alice", "bob"], "policies": [SNAKE_READ]},
         }
         assert result["iam_group"] == {"normalized": True}
         patch_group_updates["create_group"].assert_not_called()
@@ -298,7 +298,7 @@ class TestCreateOrUpdateGroupCheckMode:
         assert result["create_params"] == {"GroupName": GROUP_NAME}
         assert seen_diff(result) == {
             "before": EMPTY_STATE,
-            "after": {"Users": ["adam", "zoe"], "Policies": [SNAKE_READ]},
+            "after": {"users": ["adam", "zoe"], "policies": [SNAKE_READ]},
         }
         patch_group_updates["create_group"].assert_not_called()
         patch_group_updates["get_iam_group"].assert_not_called()
@@ -350,8 +350,8 @@ class TestCreateOrUpdateGroupCheckMode:
         result = iam_group.create_or_update_group(MagicMock(), module, group_info)
 
         assert result["changed"] is True
-        assert seen_diff(result)["before"]["Users"] == ["bob"]
-        assert seen_diff(result)["after"]["Users"] == expected_users
+        assert seen_diff(result)["before"]["users"] == ["bob"]
+        assert seen_diff(result)["after"]["users"] == expected_users
 
     @pytest.mark.parametrize(
         ("purge_policies", "expected_policies"),
@@ -367,8 +367,8 @@ class TestCreateOrUpdateGroupCheckMode:
 
         result = iam_group.create_or_update_group(MagicMock(), module, group_info)
 
-        assert seen_diff(result)["before"]["Policies"] == [SNAKE_ADMIN]
-        assert seen_diff(result)["after"]["Policies"] == expected_policies
+        assert seen_diff(result)["before"]["policies"] == [SNAKE_ADMIN]
+        assert seen_diff(result)["after"]["policies"] == expected_policies
 
     def test_reuses_existing_policy_description(self, patch_group_updates):
         # A policy already attached keeps the description AWS returned rather than one
@@ -381,7 +381,7 @@ class TestCreateOrUpdateGroupCheckMode:
 
         result = iam_group.create_or_update_group(MagicMock(), module, group_info)
 
-        assert seen_diff(result)["after"]["Policies"] == [{**SNAKE_ADMIN, "extra": "kept"}]
+        assert seen_diff(result)["after"]["policies"] == [{**SNAKE_ADMIN, "extra": "kept"}]
 
 
 class TestDestroyGroup:
@@ -406,7 +406,7 @@ class TestDestroyGroup:
 
         assert result["changed"] is True
         assert seen_diff(result) == {
-            "before": {"Users": ["bob"], "Policies": [SNAKE_READ]},
+            "before": {"users": ["bob"], "policies": [SNAKE_READ]},
             "after": EMPTY_STATE,
         }
         detach.assert_not_called()
@@ -427,7 +427,7 @@ class TestDestroyGroup:
         connection.delete_group.assert_called_once_with(aws_retry=True, GroupName=GROUP_NAME)
         assert result["changed"] is True
         assert seen_diff(result) == {
-            "before": {"Users": ["alice", "bob"], "Policies": [SNAKE_ADMIN, SNAKE_READ]},
+            "before": {"users": ["alice", "bob"], "policies": [SNAKE_ADMIN, SNAKE_READ]},
             "after": EMPTY_STATE,
         }
 
@@ -468,7 +468,7 @@ class TestMain:
         module = patch_main["module"]
         patch_main["create_or_update_group"].return_value = {
             "changed": True,
-            "diff": {"before": {"Users": ["zoe", "adam"], "Policies": [POLICY_READ]}, "after": {}},
+            "diff": {"before": {"users": ["zoe", "adam"], "policies": [POLICY_READ]}, "after": {}},
             "iam_group": {"group_name": GROUP_NAME},
         }
 
@@ -478,7 +478,7 @@ class TestMain:
         module.exit_json.assert_called_once_with(
             changed=True,
             iam_group={"group_name": GROUP_NAME},
-            diff={"before": {"Users": ["adam", "zoe"], "Policies": [SNAKE_READ]}, "after": EMPTY_STATE},
+            diff={"before": {"users": ["adam", "zoe"], "policies": [SNAKE_READ]}, "after": EMPTY_STATE},
         )
 
     def test_drops_the_diff_when_diff_mode_is_off(self, patch_main):
@@ -486,7 +486,7 @@ class TestMain:
         module._diff = False
         patch_main["create_or_update_group"].return_value = {
             "changed": True,
-            "diff": {"before": {"Users": ["bob"]}, "after": {}},
+            "diff": {"before": {"users": ["bob"]}, "after": {}},
         }
 
         with pytest.raises(SystemExit):

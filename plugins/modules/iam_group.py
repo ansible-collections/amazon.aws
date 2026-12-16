@@ -315,13 +315,13 @@ def normalize_diff(buffer: dict) -> dict:
 
     def _normalize_state(state: dict) -> dict:
         return {
-            "Users": sorted(state.get("Users", [])),
-            "Policies": [
+            "users": sorted(state.get("users", [])),
+            "policies": [
                 # Attached managed policies don't carry Tags, and normalize_iam_group()
                 # omits the key for the same reason, so keep the diff consistent with it.
                 boto3_resource_to_ansible_dict(policy, force_tags=False)
                 for policy in sorted(
-                    state.get("Policies", []),
+                    state.get("policies", []),
                     key=lambda p: p.get("PolicyName") or "",
                 )
             ],
@@ -365,14 +365,14 @@ def create_or_update_group(connection: Any, module: AnsibleAWSModule, group_info
                 ]
                 result["diff"] = {
                     "before": {},
-                    "after": {"Users": after_users, "Policies": after_policies},
+                    "after": {"users": after_users, "policies": after_policies},
                 }
             return result
         group_info = create_group(connection, params)
         changed = True
     elif module._diff:
-        diff["before"]["Policies"] = get_attached_policy_list(connection, group_name)
-        diff["before"]["Users"] = [user["UserName"] for user in group_info.get("Users", [])]
+        diff["before"]["policies"] = get_attached_policy_list(connection, group_name)
+        diff["before"]["users"] = [user["UserName"] for user in group_info.get("Users", [])]
 
     # Update the path if necessary
     changed |= ensure_path(
@@ -404,11 +404,11 @@ def create_or_update_group(connection: Any, module: AnsibleAWSModule, group_info
         if module._diff:
             # Compute predicted diff in check mode without mutating AWS
             target_users = set(module.params["users"] or [])
-            before_users = set(diff["before"].get("Users", []))
+            before_users = set(diff["before"].get("users", []))
             after_users = target_users if module.params["purge_users"] else (before_users | target_users)
 
             target_arns = set(convert_managed_policy_names_to_arns(connection, module.params["managed_policies"] or []))
-            before_policies = {p["PolicyArn"]: p for p in diff["before"].get("Policies", [])}
+            before_policies = {p["PolicyArn"]: p for p in diff["before"].get("policies", [])}
             if module.params["purge_policies"]:
                 kept_arns = target_arns
             else:
@@ -417,7 +417,7 @@ def create_or_update_group(connection: Any, module: AnsibleAWSModule, group_info
             after_policies = [
                 before_policies.get(arn, {"PolicyArn": arn, "PolicyName": arn.rsplit("/", 1)[-1]}) for arn in kept_arns
             ]
-            diff["after"] = {"Users": list(after_users), "Policies": after_policies}
+            diff["after"] = {"users": list(after_users), "policies": after_policies}
 
         return {"changed": changed, "diff": diff}
 
@@ -427,8 +427,8 @@ def create_or_update_group(connection: Any, module: AnsibleAWSModule, group_info
     group_info["AttachedPolicies"] = policies
 
     if module._diff:
-        diff["after"]["Policies"] = policies
-        diff["after"]["Users"] = [user["UserName"] for user in group_info.get("Users", [])]
+        diff["after"]["policies"] = policies
+        diff["after"]["users"] = [user["UserName"] for user in group_info.get("Users", [])]
 
     return {"changed": changed, "diff": diff, "iam_group": normalize_iam_group(group_info)}
 
@@ -444,8 +444,8 @@ def destroy_group(connection: Any, module: AnsibleAWSModule, group: Optional[dic
 
     diff = {"before": {}, "after": {}}
     diff["before"] = {
-        "Users": current_group_members,
-        "Policies": current_policies_desc,
+        "users": current_group_members,
+        "policies": current_policies_desc,
     }
 
     if not module.check_mode:

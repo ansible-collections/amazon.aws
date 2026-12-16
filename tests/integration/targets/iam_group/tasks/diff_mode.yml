@@ -1,0 +1,362 @@
+---
+# Validates --diff and --check --diff output for iam_group.
+#
+# iam_group returns the diff as a dict, not the single-element list form used by
+# ec2_security_group, so it is addressed as result.diff.before / result.diff.after
+# rather than result.diff.0.before.  Each side has the shape:
+#
+#   {"users": ["<user_name>", ...],
+#    "policies": [{"policy_arn": "...", "policy_name": "..."}, ...]}
+#
+# Both lists are sorted by the module (users by name, policies by policy_name), so
+# the two sides can be compared directly without re-sorting them here.
+#
+# The central property under test is that the state predicted in check mode is the
+# state actually reached when the same task is applied, for both group membership
+# and managed policy attach/detach.  Every scenario therefore runs the identical
+# task twice -- once with check_mode, once for real -- and asserts that the two
+# "after" states are equal.
+#
+# A dedicated group and a second user are used so the create path can be exercised
+# under --diff without disturbing the group shared by the other task files in this
+# target.
+
+- name: Validate iam_group diff mode
+  vars:
+    diff_group: "{{ test_group }}-diff"
+    diff_user: "{{ test_user }}-diff"
+  block:
+    - name: Create a second user so group membership can be changed
+      amazon.aws.iam_user:
+        name: "{{ diff_user }}"
+        state: present
+
+    # ============================================================
+    # Create a group with a member and a managed policy
+
+    - name: Create group with a member and a managed policy (CHECK MODE + DIFF)
+      amazon.aws.iam_group:
+        name: "{{ diff_group }}"
+        state: present
+        users:
+          - "{{ test_user }}"
+        managed_policy:
+          - "{{ safe_managed_policy }}"
+      register: check_mode_result
+      check_mode: true
+      diff: true
+
+    - name: Assert the predicted diff describes a group that does not exist yet
+      ansible.builtin.assert:
+        that:
+          - check_mode_result is changed
+          - check_mode_result.diff.before.users == []
+          - check_mode_result.diff.before.policies == []
+          - check_mode_result.diff.after.users == [test_user]
+          - after_policies == [safe_managed_policy]
+      vars:
+        after_policies: "{{ check_mode_result.diff.after.policies | map(attribute='policy_name') | list }}"
+
+    - name: Create group with a member and a managed policy (DIFF)
+      amazon.aws.iam_group:
+        name: "{{ diff_group }}"
+        state: present
+        users:
+          - "{{ test_user }}"
+        managed_policy:
+          - "{{ safe_managed_policy }}"
+      register: result
+      diff: true
+
+    - name: Assert the created group matches what check mode predicted
+      ansible.builtin.assert:
+        that:
+          - result is changed
+          - result.diff.before == check_mode_result.diff.before
+          - result.diff.after == check_mode_result.diff.after
+          # The diff must agree with the resource the module returns
+          - result.iam_group.users | map(attribute='user_name') | list == result.diff.after.users
+
+    # ============================================================
+    # Attach an additional managed policy without purging
+
+    - name: Attach a second managed policy without purge (CHECK MODE + DIFF)
+      amazon.aws.iam_group:
+        name: "{{ diff_group }}"
+        state: present
+        purge_policies: false
+        managed_policy:
+          - "{{ custom_policy_name }}"
+      register: check_mode_result
+      check_mode: true
+      diff: true
+
+    - name: Assert the already attached policy is kept alongside the new one
+      ansible.builtin.assert:
+        that:
+          - check_mode_result is changed
+          # "before" is read back from AWS, so it holds only the policy attached so far
+          - before_policies == [safe_managed_policy]
+          # Only the expectation is sorted: the module is responsible for emitting the
+          # policies in a stable order, and comparing an unsorted prediction against an
+          # unsorted applied state would otherwise pass by coincidence.
+          # case_sensitive matches the module, which sorts with Python's sorted().
+          - after_policies == expected_policies | sort(case_sensitive=true)
+          # Leaving "users" unset must not touch the membership
+          - check_mode_result.diff.after.users == check_mode_result.diff.before.users
+      vars:
+        before_policies: "{{ check_mode_result.diff.before.policies | map(attribute='policy_name') | list }}"
+        after_policies: "{{ check_mode_result.diff.after.policies | map(attribute='policy_name') | list }}"
+        expected_policies:
+          - "{{ safe_managed_policy }}"
+          - "{{ custom_policy_name }}"
+
+    - name: Attach a second managed policy without purge (DIFF)
+      amazon.aws.iam_group:
+        name: "{{ diff_group }}"
+        state: present
+        purge_policies: false
+        managed_policy:
+          - "{{ custom_policy_name }}"
+      register: result
+      diff: true
+
+    - name: Assert the attached policies match what check mode predicted
+      ansible.builtin.assert:
+        that:
+          - result is changed
+          - result.diff.before == check_mode_result.diff.before
+          - result.diff.after == check_mode_result.diff.after
+          - result.iam_group.attached_policies | length == 2
+
+    # ============================================================
+    # Add a second member
+
+    - name: Add a second member to the group (CHECK MODE + DIFF)
+      amazon.aws.iam_group:
+        name: "{{ diff_group }}"
+        state: present
+        users:
+          - "{{ test_user }}"
+          - "{{ diff_user }}"
+      register: check_mode_result
+      check_mode: true
+      diff: true
+
+    - name: Assert the new member is predicted and the policies are left alone
+      ansible.builtin.assert:
+        that:
+          - check_mode_result is changed
+          - check_mode_result.diff.before.users == [test_user]
+          - check_mode_result.diff.after.users == [test_user, diff_user] | sort(case_sensitive=true)
+          # Leaving "managed_policy" unset must not detach anything
+          - check_mode_result.diff.after.policies == check_mode_result.diff.before.policies
+
+    - name: Add a second member to the group (DIFF)
+      amazon.aws.iam_group:
+        name: "{{ diff_group }}"
+        state: present
+        users:
+          - "{{ test_user }}"
+          - "{{ diff_user }}"
+      register: result
+      diff: true
+
+    - name: Assert the membership matches what check mode predicted
+      ansible.builtin.assert:
+        that:
+          - result is changed
+          - result.diff.before == check_mode_result.diff.before
+          - result.diff.after == check_mode_result.diff.after
+          # iam_group.users comes straight from AWS, which does not promise an order
+          - result.iam_group.users | map(attribute='user_name') | list | sort(case_sensitive=true) == result.diff.after.users
+
+    # ============================================================
+    # Detach a managed policy with purge_policies
+
+    - name: Detach a managed policy with purge (CHECK MODE + DIFF)
+      amazon.aws.iam_group:
+        name: "{{ diff_group }}"
+        state: present
+        purge_policies: true
+        managed_policy:
+          - "{{ custom_policy_name }}"
+      register: check_mode_result
+      check_mode: true
+      diff: true
+
+    - name: Assert the unlisted policy is predicted to be detached
+      ansible.builtin.assert:
+        that:
+          - check_mode_result is changed
+          - safe_managed_policy in before_policies
+          - after_policies == [custom_policy_name]
+          # Purging policies must not purge the members
+          - check_mode_result.diff.after.users == check_mode_result.diff.before.users
+      vars:
+        before_policies: "{{ check_mode_result.diff.before.policies | map(attribute='policy_name') | list }}"
+        after_policies: "{{ check_mode_result.diff.after.policies | map(attribute='policy_name') | list }}"
+
+    - name: Detach a managed policy with purge (DIFF)
+      amazon.aws.iam_group:
+        name: "{{ diff_group }}"
+        state: present
+        purge_policies: true
+        managed_policy:
+          - "{{ custom_policy_name }}"
+      register: result
+      diff: true
+
+    - name: Assert the detachment matches what check mode predicted
+      ansible.builtin.assert:
+        that:
+          - result is changed
+          - result.diff.before == check_mode_result.diff.before
+          - result.diff.after == check_mode_result.diff.after
+          - result.iam_group.attached_policies | map(attribute='policy_name') | list == [custom_policy_name]
+
+    # ============================================================
+    # Remove a member with purge_users
+
+    - name: Remove a member with purge (CHECK MODE + DIFF)
+      amazon.aws.iam_group:
+        name: "{{ diff_group }}"
+        state: present
+        purge_users: true
+        users:
+          - "{{ test_user }}"
+      register: check_mode_result
+      check_mode: true
+      diff: true
+
+    - name: Assert the unlisted member is predicted to be removed
+      ansible.builtin.assert:
+        that:
+          - check_mode_result is changed
+          - diff_user in check_mode_result.diff.before.users
+          - check_mode_result.diff.after.users == [test_user]
+          # Purging members must not purge the policies
+          - check_mode_result.diff.after.policies == check_mode_result.diff.before.policies
+
+    - name: Remove a member with purge (DIFF)
+      amazon.aws.iam_group:
+        name: "{{ diff_group }}"
+        state: present
+        purge_users: true
+        users:
+          - "{{ test_user }}"
+      register: result
+      diff: true
+
+    - name: Assert the removal matches what check mode predicted
+      ansible.builtin.assert:
+        that:
+          - result is changed
+          - result.diff.before == check_mode_result.diff.before
+          - result.diff.after == check_mode_result.diff.after
+          - result.iam_group.users | map(attribute='user_name') | list == [test_user]
+
+    # ============================================================
+    # An unchanged run must report an identical before and after
+
+    - name: Re-apply the current state (CHECK MODE + DIFF)
+      amazon.aws.iam_group:
+        name: "{{ diff_group }}"
+        state: present
+        purge_users: true
+        purge_policies: true
+        users:
+          - "{{ test_user }}"
+        managed_policy:
+          - "{{ custom_policy_name }}"
+      register: check_mode_result
+      check_mode: true
+      diff: true
+
+    - name: Assert check mode reports no change and an identical before/after
+      ansible.builtin.assert:
+        that:
+          - check_mode_result is not changed
+          - check_mode_result.diff.before == check_mode_result.diff.after
+
+    - name: Re-apply the current state (DIFF)
+      amazon.aws.iam_group:
+        name: "{{ diff_group }}"
+        state: present
+        purge_users: true
+        purge_policies: true
+        users:
+          - "{{ test_user }}"
+        managed_policy:
+          - "{{ custom_policy_name }}"
+      register: result
+      diff: true
+
+    - name: Assert the applied run also reports no change and an identical before/after
+      ansible.builtin.assert:
+        that:
+          - result is not changed
+          - result.diff.before == result.diff.after
+          - result.diff.after == check_mode_result.diff.after
+
+    # ============================================================
+    # Deleting the group reports everything it is about to tear down
+
+    - name: Delete the group (CHECK MODE + DIFF)
+      amazon.aws.iam_group:
+        name: "{{ diff_group }}"
+        state: absent
+      register: check_mode_result
+      check_mode: true
+      diff: true
+
+    - name: Assert the members and policies about to be removed are reported
+      ansible.builtin.assert:
+        that:
+          - check_mode_result is changed
+          - check_mode_result.diff.before.users == [test_user]
+          - before_policies == [custom_policy_name]
+          - check_mode_result.diff.after.users == []
+          - check_mode_result.diff.after.policies == []
+      vars:
+        before_policies: "{{ check_mode_result.diff.before.policies | map(attribute='policy_name') | list }}"
+
+    - name: Delete the group (DIFF)
+      amazon.aws.iam_group:
+        name: "{{ diff_group }}"
+        state: absent
+      register: result
+      diff: true
+
+    - name: Assert the deletion matches what check mode predicted
+      ansible.builtin.assert:
+        that:
+          - result is changed
+          - result.diff.before == check_mode_result.diff.before
+          - result.diff.after == check_mode_result.diff.after
+
+    - name: Re-delete the group (DIFF)
+      amazon.aws.iam_group:
+        name: "{{ diff_group }}"
+        state: absent
+      register: result
+      diff: true
+
+    - name: Assert deleting an absent group reports no change and no diff
+      ansible.builtin.assert:
+        that:
+          - result is not changed
+          - "'diff' not in result"
+
+  always:
+    - name: Remove the group used by the diff tests
+      amazon.aws.iam_group:
+        name: "{{ test_group }}-diff"
+        state: absent
+      ignore_errors: true
+
+    - name: Remove the user used by the diff tests
+      amazon.aws.iam_user:
+        name: "{{ test_user }}-diff"
+        state: absent
+      ignore_errors: true
