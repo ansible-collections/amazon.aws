@@ -171,11 +171,86 @@ from ansible_collections.amazon.aws.plugins.module_utils.modules import AnsibleA
 # VPC-supported IANA protocol numbers
 # http://www.iana.org/assignments/protocol-numbers/protocol-numbers.xhtml
 PROTOCOL_NUMBERS = {"all": -1, "icmp": 1, "tcp": 6, "udp": 17, "ipv6-icmp": 58}
+PROTOCOL_NAMES = {"-1": "all", "1": "icmp", "6": "tcp", "17": "udp", "58": "ipv6-icmp"}
 
 
 # Utility methods
 def icmp_present(entry: List[str]) -> bool:
     return len(entry) == 6 and entry[1] in ["icmp", "ipv6-icmp"] or entry[1] in [1, 58]
+
+
+def nacl_entry_to_list(entry: Dict[str, Any]) -> List[Any]:
+    """Convert a CamelCase boto3 NetworkAclEntry to the ansible list rule format."""
+    # [rule_num, protocol, allow/deny, cidr, icmp_type, icmp_code, port_from, port_to]
+    protocol = str(entry["Protocol"])
+    elist: List[Any] = [
+        entry["RuleNumber"],
+        PROTOCOL_NAMES.get(protocol, protocol),
+        entry["RuleAction"],
+        entry.get("CidrBlock") or entry.get("Ipv6CidrBlock"),
+        None,
+        None,
+        None,
+        None,
+    ]
+
+    if protocol in ("1", "58"):
+        icmp = entry.get("IcmpTypeCode") or {}
+        elist[4] = icmp.get("Type")
+        elist[5] = icmp.get("Code")
+
+    if protocol not in ("1", "6", "17", "58"):
+        # Match describe behavior for protocols without an explicit port range
+        elist[6] = 0
+        elist[7] = 65535
+    elif "PortRange" in entry:
+        elist[6] = entry["PortRange"]["From"]
+        elist[7] = entry["PortRange"]["To"]
+
+    return elist
+
+
+def snapshot_nacl_state(nacl: Dict[str, Any]) -> Dict[str, Any]:
+    """Build a diff-friendly snapshot from a boto3 NetworkAcl description."""
+    entries = nacl.get("Entries") or []
+    ingress = [
+        nacl_entry_to_list(rule) for rule in entries if rule.get("Egress") is False and rule["RuleNumber"] < 32767
+    ]
+    egress = [nacl_entry_to_list(rule) for rule in entries if rule.get("Egress") is True and rule["RuleNumber"] < 32767]
+    subnets = [
+        association["SubnetId"] for association in (nacl.get("Associations") or []) if association.get("SubnetId")
+    ]
+    return {"ingress": ingress, "egress": egress, "subnets": subnets}
+
+
+def desired_nacl_state(module: AnsibleAWSModule, subnets_ids: List[str]) -> Dict[str, Any]:
+    """Predicted after-state from module parameters, normalized like AWS describe."""
+    ingress = [
+        nacl_entry_to_list(ansible_to_boto3_dict_rule(rule, egress=False))
+        for rule in (module.params.get("ingress") or [])
+    ]
+    egress = [
+        nacl_entry_to_list(ansible_to_boto3_dict_rule(rule, egress=True))
+        for rule in (module.params.get("egress") or [])
+    ]
+    return {"ingress": ingress, "egress": egress, "subnets": list(subnets_ids)}
+
+
+def normalize_diff(buffer: Dict[str, Any]) -> Dict[str, Any]:
+    """Sort rule lists and subnet IDs for stable before/after comparison."""
+
+    def _normalize_state(state: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+        state = state or {}
+        return {
+            "ingress": sorted(state.get("ingress") or [], key=lambda rule: rule[0]),
+            "egress": sorted(state.get("egress") or [], key=lambda rule: rule[0]),
+            "subnets": sorted(state.get("subnets") or []),
+        }
+
+    return {
+        "before": _normalize_state(buffer.get("before")),
+        "after": _normalize_state(buffer.get("after")),
+    }
 
 
 def subnets_changed(client, module: AnsibleAWSModule, nacl_id: str, subnets_ids: List[str]) -> bool:
@@ -380,7 +455,7 @@ def associate_nacl_to_subnets(client, module: AnsibleAWSModule, nacl_id: str, su
     return changed
 
 
-def ensure_present(client, module: AnsibleAWSModule) -> None:
+def ensure_present(client, module: AnsibleAWSModule) -> Dict[str, Any]:
     changed = False
     nacl = describe_network_acl(client, module)
     nacl_id = None
@@ -389,9 +464,19 @@ def ensure_present(client, module: AnsibleAWSModule) -> None:
     if subnets:
         subnets_ids = find_subnets_ids(client, module, subnets)
 
+    before: Dict[str, Any] = {}
+    if nacl and module._diff:  # pylint: disable=protected-access
+        before = snapshot_nacl_state(nacl)
+
     if not nacl:
         if module.check_mode:
-            module.exit_json(changed=True, msg="Would have created Network ACL if not in check mode.")
+            result: Dict[str, Any] = {
+                "changed": True,
+                "msg": "Would have created Network ACL if not in check mode.",
+            }
+            if module._diff:  # pylint: disable=protected-access
+                result["diff"] = {"before": {}, "after": desired_nacl_state(module, subnets_ids)}
+            return result
 
         # Create Network ACL
         tags = {}
@@ -421,14 +506,21 @@ def ensure_present(client, module: AnsibleAWSModule) -> None:
         changed |= nacls_changed(client, module, nacl)
         changed |= tags_changed(client, module, nacl_id)
 
-    module.exit_json(changed=changed, nacl_id=nacl_id)
+    result = {"changed": changed, "nacl_id": nacl_id}
+    if module._diff:  # pylint: disable=protected-access
+        if module.check_mode:
+            after = desired_nacl_state(module, subnets_ids)
+        else:
+            refreshed = describe_network_acl(client, module)
+            after = snapshot_nacl_state(refreshed) if refreshed else desired_nacl_state(module, subnets_ids)
+        result["diff"] = {"before": before, "after": after}
+    return result
 
 
-def ensure_absent(client, module: AnsibleAWSModule) -> None:
-    changed = False
+def ensure_absent(client, module: AnsibleAWSModule) -> Dict[str, Any]:
     nacl = describe_network_acl(client, module)
     if not nacl:
-        module.exit_json(changed=changed)
+        return {"changed": False}
 
     nacl_id = nacl["NetworkAclId"]
     vpc_id = nacl["VpcId"]
@@ -438,21 +530,29 @@ def ensure_absent(client, module: AnsibleAWSModule) -> None:
     # Find default NACL associated to the VPC
     default_nacl_id = find_default_vpc_nacl(client, vpc_id)
     if not default_nacl_id:
-        module.exit_json(changed=changed, msg="Default NACL ID not found - Check the VPC ID")
+        return {"changed": False, "msg": "Default NACL ID not found - Check the VPC ID"}
+
+    before = snapshot_nacl_state(nacl) if module._diff else {}  # pylint: disable=protected-access
 
     # Replace Network ACL association
     for assoc_id in assoc_ids:
-        changed = True
         if not module.check_mode:
             replace_network_acl_association(client, network_acl_id=default_nacl_id, association_id=assoc_id)
 
-    # Delete Network ACL
-    changed = True
     if module.check_mode:
-        module.exit_json(changed=changed, msg=f"Would have deleted Network ACL id '{nacl_id}' if not in check mode.")
+        result: Dict[str, Any] = {
+            "changed": True,
+            "msg": f"Would have deleted Network ACL id '{nacl_id}' if not in check mode.",
+        }
+        if module._diff:  # pylint: disable=protected-access
+            result["diff"] = {"before": before, "after": {}}
+        return result
 
     changed = delete_network_acl(client, network_acl_id=nacl_id)
-    module.exit_json(changed=changed, msg=f"Network ACL id '{nacl_id}' successfully deleted.")
+    result = {"changed": changed, "msg": f"Network ACL id '{nacl_id}' successfully deleted."}
+    if module._diff:  # pylint: disable=protected-access
+        result["diff"] = {"before": before, "after": {}}
+    return result
 
 
 def describe_network_acl(client, module: AnsibleAWSModule) -> Optional[Dict[str, Any]]:
@@ -525,11 +625,16 @@ def main():
 
     try:
         if module.params.get("state") == "present":
-            ensure_present(client, module)
+            result = ensure_present(client, module)
         else:
-            ensure_absent(client, module)
+            result = ensure_absent(client, module)
     except AnsibleEC2Error as e:
         module.fail_json_aws_error(e)
+
+    diff = result.pop("diff", None)
+    if module._diff and diff is not None:  # pylint: disable=protected-access
+        result["diff"] = normalize_diff(diff)
+    module.exit_json(**result)
 
 
 if __name__ == "__main__":

@@ -1,0 +1,176 @@
+---
+# ============================================================
+- name: Test diff mode for Network ACL rules and associations
+  block:
+    - name: Create a NACL with rules (CHECK MODE + DIFF)
+      amazon.aws.ec2_vpc_nacl:
+        vpc_id: "{{ vpc_id }}"
+        name: "{{ nacl_name }}"
+        subnets: "{{ subnet_ids[:2] }}"
+        tags:
+          Created_by: "Ansible test {{ resource_prefix }}"
+        ingress:
+          - [100, "tcp", "allow", "0.0.0.0/0", !!null "", !!null "", 22, 22]
+        egress:
+          - [100, "all", "allow", "0.0.0.0/0", !!null "", !!null "", !!null "", !!null ""]
+        state: present
+      register: check_mode_result
+      check_mode: true
+      diff: true
+
+    - ansible.builtin.assert:
+        that:
+          - check_mode_result.changed
+          - check_mode_result.diff.before.ingress | length == 0
+          - check_mode_result.diff.before.egress | length == 0
+          - check_mode_result.diff.after.ingress | length == 1
+          - check_mode_result.diff.after.egress | length == 1
+          - check_mode_result.diff.after.subnets | length == 2
+
+    - name: Create a NACL with rules (DIFF)
+      amazon.aws.ec2_vpc_nacl:
+        vpc_id: "{{ vpc_id }}"
+        name: "{{ nacl_name }}"
+        subnets: "{{ subnet_ids[:2] }}"
+        tags:
+          Created_by: "Ansible test {{ resource_prefix }}"
+        ingress:
+          - [100, "tcp", "allow", "0.0.0.0/0", !!null "", !!null "", 22, 22]
+        egress:
+          - [100, "all", "allow", "0.0.0.0/0", !!null "", !!null "", !!null "", !!null ""]
+        state: present
+      register: result
+      diff: true
+
+    - ansible.builtin.assert:
+        that:
+          - result.changed
+          - result.nacl_id.startswith('acl-')
+          - result.diff.after.ingress == check_mode_result.diff.after.ingress
+          - result.diff.after.egress == check_mode_result.diff.after.egress
+          - result.diff.after.subnets | sort == check_mode_result.diff.after.subnets | sort
+
+    # ============================================================
+
+    - name: Add rules to make sorting occur (CHECK MODE + DIFF)
+      amazon.aws.ec2_vpc_nacl:
+        vpc_id: "{{ vpc_id }}"
+        name: "{{ nacl_name }}"
+        subnets: "{{ subnet_ids[:2] }}"
+        tags:
+          Created_by: "Ansible test {{ resource_prefix }}"
+        ingress:
+          - [100, "tcp", "allow", "0.0.0.0/0", !!null "", !!null "", 22, 22]
+          - [200, "tcp", "allow", "0.0.0.0/0", !!null "", !!null "", 80, 80]
+          - [300, "tcp", "allow", "10.0.0.0/8", !!null "", !!null "", 443, 443]
+        egress:
+          - [100, "all", "allow", "0.0.0.0/0", !!null "", !!null "", !!null "", !!null ""]
+        state: present
+      register: check_mode_result
+      check_mode: true
+      diff: true
+
+    - ansible.builtin.assert:
+        that:
+          - check_mode_result.changed
+
+    - name: Add rules in a different order to test sorting consistency (DIFF)
+      amazon.aws.ec2_vpc_nacl:
+        vpc_id: "{{ vpc_id }}"
+        name: "{{ nacl_name }}"
+        subnets: "{{ subnet_ids[:2] }}"
+        tags:
+          Created_by: "Ansible test {{ resource_prefix }}"
+        ingress:
+          - [300, "tcp", "allow", "10.0.0.0/8", !!null "", !!null "", 443, 443]
+          - [100, "tcp", "allow", "0.0.0.0/0", !!null "", !!null "", 22, 22]
+          - [200, "tcp", "allow", "0.0.0.0/0", !!null "", !!null "", 80, 80]
+        egress:
+          - [100, "all", "allow", "0.0.0.0/0", !!null "", !!null "", !!null "", !!null ""]
+        state: present
+      register: result
+      diff: true
+
+    - ansible.builtin.assert:
+        that:
+          - result.changed
+          - result.diff.after.ingress == check_mode_result.diff.after.ingress
+          - result.diff.after.egress == check_mode_result.diff.after.egress
+
+    # ============================================================
+
+    - name: Purge rules (CHECK MODE + DIFF)
+      amazon.aws.ec2_vpc_nacl:
+        vpc_id: "{{ vpc_id }}"
+        name: "{{ nacl_name }}"
+        subnets: "{{ subnet_ids[:2] }}"
+        tags:
+          Created_by: "Ansible test {{ resource_prefix }}"
+        ingress:
+          - [100, "tcp", "allow", "0.0.0.0/0", !!null "", !!null "", 22, 22]
+        egress: []
+        state: present
+      register: check_mode_result
+      check_mode: true
+      diff: true
+
+    - ansible.builtin.assert:
+        that:
+          - check_mode_result.changed
+          - check_mode_result.diff.after.ingress | length == 1
+          - check_mode_result.diff.after.egress | length == 0
+
+    - name: Purge rules (DIFF)
+      amazon.aws.ec2_vpc_nacl:
+        vpc_id: "{{ vpc_id }}"
+        name: "{{ nacl_name }}"
+        subnets: "{{ subnet_ids[:2] }}"
+        tags:
+          Created_by: "Ansible test {{ resource_prefix }}"
+        ingress:
+          - [100, "tcp", "allow", "0.0.0.0/0", !!null "", !!null "", 22, 22]
+        egress: []
+        state: present
+      register: result
+      diff: true
+
+    - ansible.builtin.assert:
+        that:
+          - result.changed
+          - result.diff.after.ingress == check_mode_result.diff.after.ingress
+          - result.diff.after.egress == check_mode_result.diff.after.egress
+
+    # ============================================================
+
+    - name: Delete the network ACL (CHECK MODE + DIFF)
+      amazon.aws.ec2_vpc_nacl:
+        vpc_id: "{{ vpc_id }}"
+        name: "{{ nacl_name }}"
+        state: absent
+      register: check_mode_result
+      check_mode: true
+      diff: true
+
+    - ansible.builtin.assert:
+        that:
+          - check_mode_result.changed
+          - check_mode_result.diff.before.ingress | length >= 1
+          - check_mode_result.diff.after.ingress | default([]) | length == 0
+          - check_mode_result.diff.after.egress | default([]) | length == 0
+          - check_mode_result.diff.after.subnets | default([]) | length == 0
+
+    - name: Delete the network ACL (DIFF)
+      amazon.aws.ec2_vpc_nacl:
+        vpc_id: "{{ vpc_id }}"
+        name: "{{ nacl_name }}"
+        state: absent
+      register: result
+      diff: true
+
+    - ansible.builtin.assert:
+        that:
+          - result.changed
+          - result.diff.after.ingress | length == 0
+          - result.diff.after.egress | length == 0
+          - result.diff.after.subnets | length == 0
+          - not result.diff.after.ingress and not check_mode_result.diff.after.ingress
