@@ -204,13 +204,14 @@ def create_or_update_role(module: AnsibleAWSModule, client: Any) -> None:
     # check existing role
     iam_roles = list_iam_roles(client, path=f"/aws-service-role/{service_name}/")
 
-    def _matches_role_name(role_name, custom_suffix):
+    def _matches_role_name(role, custom_suffix):
         """Identify a service-linked role by its custom suffix.
 
         AWS appends ``_<CustomSuffix>`` to the service's default role name, and the default
         names never contain an underscore themselves, so the first underscore is the
         separator. CustomSuffix may contain underscores, so split on the first one only.
         """
+        role_name = role.get("RoleName", "")
         _base, separator, suffix = role_name.partition("_")
         if custom_suffix:
             return suffix == custom_suffix
