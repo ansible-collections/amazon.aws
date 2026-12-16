@@ -17,6 +17,8 @@ from .transformation import scrub_none_parameters
 
 # First botocore release with tagging support for the s3vectors client.
 MINIMUM_BOTOCORE_VERSION = "1.42.1"
+# First botocore release with UpdateIndexMode and UpdateMetadataConfiguration.
+INDEX_MINIMUM_BOTOCORE_VERSION = "1.44.4"
 
 
 class AnsibleS3VectorsError(AnsibleAWSError):
@@ -75,3 +77,39 @@ def create_vector_bucket_tags(client, arn: str, tags: Dict[str, str]) -> None:
 @S3VectorsErrorHandler.common_error_handler("untag vector bucket {arn}")
 def delete_vector_bucket_tags(client, arn: str, tag_keys: List[str]) -> None:
     client.untag_resource(resourceArn=arn, tagKeys=tag_keys)
+
+
+@S3VectorsErrorHandler.list_error_handler("get vector index {index_name}")
+@AWSRetry.jittered_backoff()
+def get_vector_index(client, vector_bucket_name: str, index_name: str) -> Optional[Dict[str, Any]]:
+    return client.get_index(vectorBucketName=vector_bucket_name, indexName=index_name)["index"]
+
+
+@S3VectorsErrorHandler.common_error_handler("create vector index {index_name}")
+def create_vector_index(client, vector_bucket_name: str, index_name: str, **params: Any) -> None:
+    client.create_index(vectorBucketName=vector_bucket_name, indexName=index_name, **params)
+
+
+@S3VectorsErrorHandler.common_error_handler("update mode of vector index {index_name}")
+def update_vector_index_mode(client, vector_bucket_name: str, index_name: str, index_mode: str) -> None:
+    client.update_index_mode(vectorBucketName=vector_bucket_name, indexName=index_name, indexMode=index_mode)
+
+
+@S3VectorsErrorHandler.common_error_handler("update metadata configuration of vector index {index_name}")
+def update_vector_index_metadata_configuration(client, vector_bucket_name: str, index_name: str, **params: Any) -> None:
+    try:
+        client.update_metadata_configuration(vectorBucketName=vector_bucket_name, indexName=index_name, **params)
+    except is_boto3_error_code("ConflictException") as e:
+        raise AnsibleS3VectorsError(
+            message=(
+                f"Failed to update metadata configuration of vector index {index_name}; another update or a "
+                "text search backfill is in progress. Retry once all text search configurations are ACTIVE."
+            ),
+            exception=e,
+        ) from e
+
+
+@S3VectorsErrorHandler.deletion_error_handler("delete vector index {index_name}")
+def delete_vector_index(client, vector_bucket_name: str, index_name: str) -> bool:
+    client.delete_index(vectorBucketName=vector_bucket_name, indexName=index_name)
+    return True

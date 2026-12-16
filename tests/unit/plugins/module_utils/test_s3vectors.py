@@ -98,3 +98,56 @@ def test_delete_vector_bucket_tags(client):
     s3vectors.delete_vector_bucket_tags(client, ARN, ["k"])
 
     client.untag_resource.assert_called_once_with(resourceArn=ARN, tagKeys=["k"])
+
+
+def test_get_vector_index(client):
+    client.get_index.return_value = {"index": {"indexName": "idx"}}
+
+    assert s3vectors.get_vector_index(client, "my-bucket", "idx") == {"indexName": "idx"}
+    client.get_index.assert_called_once_with(vectorBucketName="my-bucket", indexName="idx")
+
+
+def test_get_vector_index_missing(client):
+    client.get_index.side_effect = _client_error("NotFoundException")
+
+    assert s3vectors.get_vector_index(client, "my-bucket", "idx") is None
+
+
+def test_create_vector_index(client):
+    s3vectors.create_vector_index(client, "my-bucket", "idx", dimension=3)
+
+    client.create_index.assert_called_once_with(vectorBucketName="my-bucket", indexName="idx", dimension=3)
+
+
+def test_update_vector_index_mode(client):
+    s3vectors.update_vector_index_mode(client, "my-bucket", "idx", "ENHANCED")
+
+    client.update_index_mode.assert_called_once_with(
+        vectorBucketName="my-bucket", indexName="idx", indexMode="ENHANCED"
+    )
+
+
+def test_update_vector_index_metadata_configuration(client):
+    delete = {"textSearchConfigurations": [{"metadataKey": "k"}]}
+
+    s3vectors.update_vector_index_metadata_configuration(client, "my-bucket", "idx", delete=delete)
+
+    client.update_metadata_configuration.assert_called_once_with(
+        vectorBucketName="my-bucket", indexName="idx", delete=delete
+    )
+
+
+def test_update_vector_index_metadata_configuration_conflict(client):
+    client.update_metadata_configuration.side_effect = _client_error("ConflictException")
+
+    with pytest.raises(s3vectors.AnsibleS3VectorsError, match="backfill is in progress"):
+        s3vectors.update_vector_index_metadata_configuration(client, "my-bucket", "idx", add={})
+
+
+@pytest.mark.parametrize("error,expected", [(None, True), ("NotFoundException", False)])
+def test_delete_vector_index(client, error, expected):
+    if error:
+        client.delete_index.side_effect = _client_error(error)
+
+    assert s3vectors.delete_vector_index(client, "my-bucket", "idx") is expected
+    client.delete_index.assert_called_once_with(vectorBucketName="my-bucket", indexName="idx")

@@ -1,0 +1,445 @@
+---
+- name: S3 Vectors vector index integration tests
+  module_defaults:
+    group/aws:
+      access_key: "{{ aws_access_key }}"
+      secret_key: "{{ aws_secret_key }}"
+      session_token: "{{ security_token | default(omit) }}"
+      region: "{{ aws_region }}"
+    amazon.aws.s3_vector_index:
+      wait_timeout: 1800
+  vars:
+    ansible_python_interpreter: "{{ botocore_virtualenv_interpreter }}"
+    index_base: &index_base
+      vector_bucket_name: "{{ vector_bucket_name }}"
+      index_name: "{{ index_name }}"
+    index_spec: &index_spec
+      <<: *index_base
+      dimension: 4
+      distance_metric: cosine
+      index_mode: ENHANCED
+      metadata_configuration:
+        non_filterable_metadata_keys:
+          - source_text
+  block:
+    - name: Create vector bucket
+      amazon.aws.s3_vector_bucket:
+        vector_bucket_name: "{{ vector_bucket_name }}"
+
+    # -------------------------------------------------------
+    # INFO on a missing index
+    # -------------------------------------------------------
+    - name: Get missing vector index
+      amazon.aws.s3_vector_index_info:
+        <<: *index_base
+      register: info_missing
+
+    - name: Assert missing index returns an empty list
+      ansible.builtin.assert:
+        that:
+          - info_missing is not changed
+          - info_missing.indexes == []
+
+    # -------------------------------------------------------
+    # VALIDATION errors
+    # -------------------------------------------------------
+    - name: Create vector index without dimension
+      amazon.aws.s3_vector_index:
+        <<: *index_base
+        distance_metric: cosine
+      register: missing_dimension
+      ignore_errors: true
+
+    - name: Assert missing dimension fails
+      ansible.builtin.assert:
+        that:
+          - missing_dimension is failed
+          - "'dimension and distance_metric are required' in missing_dimension.msg"
+
+    - name: Create CLASSIC vector index with full-text search
+      amazon.aws.s3_vector_index:
+        <<: *index_spec
+        index_mode: CLASSIC
+        metadata_configuration:
+          text_search_configurations:
+            - metadata_key: title
+      register: classic_text_search
+      ignore_errors: true
+
+    - name: Assert CLASSIC with full-text search fails
+      ansible.builtin.assert:
+        that:
+          - classic_text_search is failed
+          - "'requires index_mode=ENHANCED' in classic_text_search.msg"
+
+    # -------------------------------------------------------
+    # CREATE — check mode, real, rerun
+    # -------------------------------------------------------
+    - name: Create vector index (check mode)
+      amazon.aws.s3_vector_index:
+        <<: *index_spec
+      check_mode: true
+      register: create_check
+
+    - name: Assert check mode would create
+      ansible.builtin.assert:
+        that:
+          - create_check is changed
+          - "create_check.msg is search('^Check mode: would have created')"
+          - create_check.index == {}
+
+    - name: Get vector index after check mode
+      amazon.aws.s3_vector_index_info:
+        <<: *index_base
+      register: info_after_check
+
+    - name: Assert check mode created nothing
+      ansible.builtin.assert:
+        that:
+          - info_after_check.indexes == []
+
+    - name: Create vector index
+      amazon.aws.s3_vector_index:
+        <<: *index_spec
+      register: create_result
+
+    - name: Assert vector index created
+      ansible.builtin.assert:
+        that:
+          - create_result is changed
+          - "'created' in create_result.msg"
+          - create_result.index.index_name == index_name
+          - create_result.index.vector_bucket_name == vector_bucket_name
+          - create_result.index.dimension == 4
+          - create_result.index.distance_metric == 'cosine'
+          - create_result.index.data_type == 'float32'
+          - create_result.index.index_mode == 'ENHANCED'
+          - create_result.index.metadata_configuration.non_filterable_metadata_keys == ['source_text']
+
+    - name: Create vector index (idempotent)
+      amazon.aws.s3_vector_index:
+        <<: *index_spec
+      register: create_idempotent
+
+    - name: Assert create is idempotent
+      ansible.builtin.assert:
+        that:
+          - create_idempotent is not changed
+          - "'already up to date' in create_idempotent.msg"
+          - create_idempotent.index.index_arn == create_result.index.index_arn
+
+    - name: Get vector index after create
+      amazon.aws.s3_vector_index_info:
+        name: "{{ index_name }}"
+        vector_bucket_name: "{{ vector_bucket_name }}"
+      register: info_after_create
+
+    - name: Assert info returns the created index
+      ansible.builtin.assert:
+        that:
+          - info_after_create is not changed
+          - info_after_create.indexes | length == 1
+          - info_after_create.indexes[0].index_arn == create_result.index.index_arn
+          - info_after_create.indexes[0].index_mode == 'ENHANCED'
+
+    # -------------------------------------------------------
+    # ADD full-text search — check mode, real, rerun
+    # -------------------------------------------------------
+    - name: Add full-text search configuration (check mode)
+      amazon.aws.s3_vector_index:
+        <<: *index_base
+        metadata_configuration:
+          text_search_configurations:
+            - metadata_key: title
+              language: en
+            # No language: a rerun must not report a change for the AWS default analyzer.
+            - metadata_key: body
+      check_mode: true
+      register: add_text_check
+
+    - name: Assert check mode would add full-text search
+      ansible.builtin.assert:
+        that:
+          - add_text_check is changed
+          - "add_text_check.msg is search('^Check mode: would have updated full-text search')"
+
+    - name: Add full-text search configuration
+      amazon.aws.s3_vector_index:
+        <<: *index_base
+        metadata_configuration:
+          text_search_configurations:
+            - metadata_key: title
+              language: en
+            # No language: a rerun must not report a change for the AWS default analyzer.
+            - metadata_key: body
+      register: add_text
+
+    - name: Assert full-text search added and active
+      ansible.builtin.assert:
+        that:
+          - add_text is changed
+          - "'full-text search configurations updated' in add_text.msg"
+          - add_text.index.index_arn == create_result.index.index_arn
+          - add_text.index.metadata_configuration.text_search_configurations | length == 2
+          - (add_text.index.metadata_configuration.text_search_configurations | selectattr('metadata_key', 'equalto', 'title') | first).language == 'en'
+
+    - name: Get vector index after adding full-text search
+      amazon.aws.s3_vector_index_info:
+        <<: *index_base
+      register: info_after_add_text
+
+    - name: Assert info shows the active full-text search configurations
+      vars:
+        text_search: "{{ info_after_add_text.indexes[0].metadata_configuration.text_search_configurations }}"
+      ansible.builtin.assert:
+        that:
+          - info_after_add_text.indexes | length == 1
+          - info_after_add_text.indexes[0].index_arn == create_result.index.index_arn
+          - text_search | map(attribute='metadata_key') | sort == ['body', 'title']
+          - text_search | map(attribute='status') | unique == ['ACTIVE']
+
+    - name: Add full-text search configuration (idempotent)
+      amazon.aws.s3_vector_index:
+        <<: *index_base
+        metadata_configuration:
+          text_search_configurations:
+            - metadata_key: title
+              language: en
+            # No language: a rerun must not report a change for the AWS default analyzer.
+            - metadata_key: body
+      register: add_text_idempotent
+
+    - name: Assert add full-text search is idempotent
+      ansible.builtin.assert:
+        that:
+          - add_text_idempotent is not changed
+          - "'already up to date' in add_text_idempotent.msg"
+
+    # -------------------------------------------------------
+    # REMOVE full-text search — check mode, real, rerun
+    # -------------------------------------------------------
+    - name: Remove full-text search configuration (check mode)
+      amazon.aws.s3_vector_index:
+        <<: *index_base
+        metadata_configuration:
+          text_search_configurations: []
+      check_mode: true
+      register: remove_text_check
+
+    - name: Assert check mode would remove full-text search
+      ansible.builtin.assert:
+        that:
+          - remove_text_check is changed
+          - "remove_text_check.msg is search('^Check mode: would have updated full-text search')"
+
+    - name: Remove full-text search configuration
+      amazon.aws.s3_vector_index:
+        <<: *index_base
+        metadata_configuration:
+          text_search_configurations: []
+      register: remove_text
+
+    - name: Assert full-text search removed
+      ansible.builtin.assert:
+        that:
+          - remove_text is changed
+          - remove_text.index.metadata_configuration.text_search_configurations | default([]) == []
+
+    - name: Get vector index after removing full-text search
+      amazon.aws.s3_vector_index_info:
+        <<: *index_base
+      register: info_after_remove_text
+
+    - name: Assert info shows no full-text search configurations
+      ansible.builtin.assert:
+        that:
+          - info_after_remove_text.indexes | length == 1
+          - info_after_remove_text.indexes[0].index_arn == create_result.index.index_arn
+          - info_after_remove_text.indexes[0].metadata_configuration.text_search_configurations | default([]) == []
+
+    - name: Remove full-text search configuration (idempotent)
+      amazon.aws.s3_vector_index:
+        <<: *index_base
+        metadata_configuration:
+          text_search_configurations: []
+      register: remove_text_idempotent
+
+    - name: Assert remove full-text search is idempotent
+      ansible.builtin.assert:
+        that:
+          - remove_text_idempotent is not changed
+          - "'already up to date' in remove_text_idempotent.msg"
+
+    # -------------------------------------------------------
+    # CREATE-ONLY change — refused without force, then replace
+    # -------------------------------------------------------
+    - name: Change dimension without force
+      amazon.aws.s3_vector_index:
+        <<: *index_spec
+        dimension: 8
+      register: replace_no_force
+      ignore_errors: true
+
+    - name: Assert dimension change without force fails
+      ansible.builtin.assert:
+        that:
+          - replace_no_force is failed
+          - "'Set force=true' in replace_no_force.msg"
+
+    - name: Get vector index after refused change
+      amazon.aws.s3_vector_index_info:
+        <<: *index_base
+      register: info_after_no_force
+
+    - name: Assert refused change left the index untouched
+      ansible.builtin.assert:
+        that:
+          - info_after_no_force.indexes | length == 1
+          - info_after_no_force.indexes[0].creation_time == create_result.index.creation_time
+          - info_after_no_force.indexes[0].dimension == 4
+
+    - name: Change dimension with force (check mode)
+      amazon.aws.s3_vector_index:
+        <<: *index_spec
+        dimension: 8
+        index_mode: "{{ omit }}"
+        force: true
+      check_mode: true
+      register: replace_check
+
+    - name: Assert check mode would replace
+      ansible.builtin.assert:
+        that:
+          - replace_check is changed
+          - "replace_check.msg is search('^Check mode: would have replaced')"
+
+    - name: Get vector index after check mode replace
+      amazon.aws.s3_vector_index_info:
+        <<: *index_base
+      register: info_after_replace_check
+
+    - name: Assert check mode replace deleted nothing
+      ansible.builtin.assert:
+        that:
+          - info_after_replace_check.indexes | length == 1
+          - info_after_replace_check.indexes[0].creation_time == create_result.index.creation_time
+          - info_after_replace_check.indexes[0].dimension == 4
+
+    - name: Change dimension with force
+      amazon.aws.s3_vector_index:
+        <<: *index_spec
+        dimension: 8
+        index_mode: "{{ omit }}"
+        force: true
+      register: replace_result
+
+    - name: Assert index replaced
+      ansible.builtin.assert:
+        that:
+          - replace_result is changed
+          - "'created' in replace_result.msg"
+          - replace_result.index.dimension == 8
+          - replace_result.index.distance_metric == 'cosine'
+          - replace_result.index.index_mode == 'ENHANCED'
+          - replace_result.index.metadata_configuration.non_filterable_metadata_keys == ['source_text']
+
+    - name: Get vector index after replace
+      amazon.aws.s3_vector_index_info:
+        <<: *index_base
+      register: info_after_replace
+
+    - name: Assert info shows the replaced index
+      ansible.builtin.assert:
+        that:
+          - info_after_replace.indexes | length == 1
+          - info_after_replace.indexes[0].dimension == 8
+          - info_after_replace.indexes[0].index_mode == 'ENHANCED'
+
+    - name: Change dimension with force (idempotent)
+      amazon.aws.s3_vector_index:
+        <<: *index_spec
+        dimension: 8
+        index_mode: "{{ omit }}"
+        force: true
+      register: replace_idempotent
+
+    - name: Assert replace is idempotent
+      ansible.builtin.assert:
+        that:
+          - replace_idempotent is not changed
+          - "'already up to date' in replace_idempotent.msg"
+
+    # -------------------------------------------------------
+    # DELETE — check mode, real, rerun
+    # -------------------------------------------------------
+    - name: Delete vector index (check mode)
+      amazon.aws.s3_vector_index:
+        <<: *index_base
+        state: absent
+      check_mode: true
+      register: delete_check
+
+    - name: Assert check mode would delete
+      ansible.builtin.assert:
+        that:
+          - delete_check is changed
+          - "delete_check.msg is search('^Check mode: would have deleted')"
+          - delete_check.index == {}
+
+    - name: Delete vector index
+      amazon.aws.s3_vector_index:
+        <<: *index_base
+        state: absent
+      register: delete_result
+
+    - name: Assert vector index deleted
+      ansible.builtin.assert:
+        that:
+          - delete_result is changed
+          - "'deleted' in delete_result.msg"
+          - delete_result.index == {}
+
+    - name: Get vector index after delete
+      amazon.aws.s3_vector_index_info:
+        <<: *index_base
+      register: info_after_delete
+
+    - name: Assert vector index is gone
+      ansible.builtin.assert:
+        that:
+          - info_after_delete.indexes == []
+
+    - name: Delete vector index (idempotent, check mode)
+      amazon.aws.s3_vector_index:
+        <<: *index_base
+        state: absent
+      check_mode: true
+      register: delete_idempotent_check
+
+    - name: Delete vector index (idempotent)
+      amazon.aws.s3_vector_index:
+        <<: *index_base
+        state: absent
+      register: delete_idempotent
+
+    - name: Assert delete is idempotent
+      ansible.builtin.assert:
+        that:
+          - delete_idempotent_check is not changed
+          - delete_idempotent is not changed
+          - "'does not exist' in delete_idempotent.msg"
+          - delete_idempotent.index == {}
+
+  always:
+    - name: Delete vector index
+      amazon.aws.s3_vector_index:
+        vector_bucket_name: "{{ vector_bucket_name }}"
+        index_name: "{{ index_name }}"
+        state: absent
+      ignore_errors: true
+
+    - name: Delete vector bucket
+      amazon.aws.s3_vector_bucket:
+        vector_bucket_name: "{{ vector_bucket_name }}"
+        state: absent
+      ignore_errors: true
