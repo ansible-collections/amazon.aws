@@ -78,6 +78,8 @@ author:
   - Mike Mochan (@mmochan)
 notes:
   - Support for I(purge_tags) was added in release 4.0.0.
+  - When running with O(--diff), the returned diff covers ingress/egress rules and
+    subnet associations. Tag changes are not included in the before/after diff.
 extends_documentation_fragment:
   - amazon.aws.common.modules
   - amazon.aws.region.modules
