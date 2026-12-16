@@ -76,7 +76,7 @@
       amazon.aws.rds_cluster:
         db_cluster_identifier: "{{ secondary_cluster_id }}"
         global_cluster_identifier: "{{ global_cluster_id }}"
-        switchover: true
+        global_cluster_action: switchover
         region: eu-north-1
       register: secondary_switchover
 
@@ -102,7 +102,7 @@
       amazon.aws.rds_cluster:
         db_cluster_identifier: "{{ secondary_cluster_id }}"
         global_cluster_identifier: "{{ global_cluster_id }}"
-        switchover: true
+        global_cluster_action: switchover
         region: eu-north-1
       register: repeated_secondary_switchover
 
@@ -115,7 +115,7 @@
       amazon.aws.rds_cluster:
         db_cluster_identifier: "{{ primary_cluster_id }}"
         global_cluster_identifier: "{{ global_cluster_id }}"
-        switchover: true
+        global_cluster_action: switchover
         region: "{{ aws_region }}"
 
     - name: Wait for the original primary cluster to become the global writer
@@ -136,7 +136,7 @@
       amazon.aws.rds_cluster:
         db_cluster_identifier: "{{ primary_cluster_id }}"
         global_cluster_identifier: "{{ global_cluster_id }}"
-        switchover: true
+        global_cluster_action: switchover
         region: "{{ aws_region }}"
       when: primary_cluster_info_result is defined
       ignore_errors: true

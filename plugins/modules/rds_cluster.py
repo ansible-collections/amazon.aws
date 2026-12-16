@@ -139,21 +139,18 @@ options:
         description:
           -  The global cluster ID of an Aurora cluster that becomes the primary cluster in the new global database cluster.
         type: str
-    switchover:
+    global_cluster_action:
         description:
-          - Switch over an Aurora global database to O(db_cluster_identifier) without data loss.
+          - The action to perform on the Aurora global database to promote O(db_cluster_identifier).
           - The target cluster must be a member of O(global_cluster_identifier).
+          - O(switchover) promotes the target without data loss and is intended for planned changes.
+          - O(failover) allows data loss and is intended for unplanned outages.
           - The action is idempotent when the target cluster is already the primary cluster.
-        type: bool
-        default: false
-        version_added: 13.0.0
-    failover:
-        description:
-          - Fail over an Aurora global database to O(db_cluster_identifier), allowing data loss.
-          - The target cluster must be a member of O(global_cluster_identifier).
-          - Use this action for unplanned outages. For planned regional changes, use O(switchover).
-        type: bool
-        default: false
+        type: str
+        choices:
+          - failover
+          - switchover
+        default: null
         version_added: 13.0.0
     enable_http_endpoint:
         description:
@@ -523,13 +520,13 @@ EXAMPLES = r"""
   amazon.aws.rds_cluster:
     db_cluster_identifier: '{{ target_cluster_arn }}'
     global_cluster_identifier: '{{ global_cluster_id }}'
-    switchover: true
+    global_cluster_action: switchover
 
 - name: Fail over an Aurora global database to a secondary cluster
   amazon.aws.rds_cluster:
     db_cluster_identifier: '{{ target_cluster_arn }}'
     global_cluster_identifier: '{{ global_cluster_id }}'
-    failover: true
+    global_cluster_action: failover
 
 - name: Remove a cluster from global DB and Delete without creating a final snapshot
   amazon.aws.rds_cluster:
@@ -567,8 +564,9 @@ global_cluster:
   description:
     - The resulting Aurora global cluster state returned by the switchover or failover API.
     - Includes the global cluster members and their writer status.
-  returned: when O(switchover=true) or O(failover=true)
+  returned: when O(global_cluster_action) is specified
   type: dict
+  version_added: 13.0.0
   sample:
     global_cluster_identifier: global-db
     status: available
@@ -836,9 +834,12 @@ from ansible_collections.amazon.aws.plugins.module_utils.rds import AnsibleRDSEr
 from ansible_collections.amazon.aws.plugins.module_utils.rds import arg_spec_to_rds_params
 from ansible_collections.amazon.aws.plugins.module_utils.rds import call_method
 from ansible_collections.amazon.aws.plugins.module_utils.rds import describe_db_clusters
+from ansible_collections.amazon.aws.plugins.module_utils.rds import describe_global_clusters
 from ansible_collections.amazon.aws.plugins.module_utils.rds import ensure_tags
+from ansible_collections.amazon.aws.plugins.module_utils.rds import failover_global_cluster
 from ansible_collections.amazon.aws.plugins.module_utils.rds import format_rds_client_method_parameters
 from ansible_collections.amazon.aws.plugins.module_utils.rds import get_tags
+from ansible_collections.amazon.aws.plugins.module_utils.rds import switchover_global_cluster
 from ansible_collections.amazon.aws.plugins.module_utils.rds import wait_for_cluster_status
 from ansible_collections.amazon.aws.plugins.module_utils.retries import AWSRetry
 
@@ -1127,25 +1128,17 @@ def handle_global_cluster_action(
     target_arn = cluster["DBClusterArn"]
 
     try:
-        response = client.describe_global_clusters(GlobalClusterIdentifier=global_cluster_id)
-    except (BotoCoreError, ClientError) as e:
+        global_clusters = describe_global_clusters(client, GlobalClusterIdentifier=global_cluster_id)
+    except AnsibleRDSError as e:
         module.fail_json_aws(e, msg=f"Failed to describe global DB cluster {global_cluster_id}.")
 
-    global_clusters = response.get("GlobalClusters", [])
     if not global_clusters:
         module.fail_json(msg=f"Global DB cluster {global_cluster_id} was not found.")
     global_cluster = global_clusters[0]
     members = global_cluster.get("GlobalClusterMembers", [])
-    target_member = next(
-        (member for member in members if member.get("DBClusterArn") == target_arn), None
-    )
+    target_member = next((member for member in members if member.get("DBClusterArn") == target_arn), None)
     if target_member is None:
-        module.fail_json(
-            msg=(
-                f"DB cluster {module.params['db_cluster_identifier']} is not a member of "
-                f"global DB cluster {global_cluster_id}."
-            )
-        )
+        module.fail_json(msg=(f"DB cluster {target_arn} is not a member of global DB cluster {global_cluster_id}."))
 
     # A request to promote the existing writer is already satisfied.
     if target_member.get("IsWriter"):
@@ -1155,20 +1148,23 @@ def handle_global_cluster_action(
         return True, global_cluster
 
     try:
-        if module.params.get("switchover"):
-            result = client.switchover_global_cluster(
+        if module.params["global_cluster_action"] == "switchover":
+            result = switchover_global_cluster(
+                client,
                 GlobalClusterIdentifier=global_cluster_id,
                 TargetDbClusterIdentifier=target_arn,
             )
         else:
-            result = client.failover_global_cluster(
+            result = failover_global_cluster(
+                client,
                 GlobalClusterIdentifier=global_cluster_id,
                 TargetDbClusterIdentifier=target_arn,
                 AllowDataLoss=True,
             )
-    except (BotoCoreError, ClientError) as e:
-        action = "switchover" if module.params.get("switchover") else "failover"
-        module.fail_json_aws(e, msg=f"Failed to {action} global DB cluster {global_cluster_id}.")
+    except AnsibleRDSError as e:
+        module.fail_json_aws(
+            e, msg=f"Failed to {module.params['global_cluster_action']} global DB cluster {global_cluster_id}."
+        )
     return True, result.get("GlobalCluster", global_cluster)
 
 
@@ -1198,8 +1194,7 @@ def main():
         enable_cloudwatch_logs_exports=dict(type="list", elements="str"),
         deletion_protection=dict(type="bool"),
         global_cluster_identifier=dict(),
-        switchover=dict(type="bool", default=False),
-        failover=dict(type="bool", default=False),
+        global_cluster_action=dict(type="str", choices=["failover", "switchover"], default=None),
         enable_http_endpoint=dict(type="bool"),
         copy_tags_to_snapshot=dict(type="bool"),
         domain=dict(),
@@ -1268,13 +1263,13 @@ def main():
             ["creation_source", "snapshot", ["snapshot_identifier", "engine"]],
             ["creation_source", "s3", required_by_s3_creation_source],
             ["remove_from_global_db", True, ["global_cluster_identifier", "db_cluster_identifier"]],
-            ["switchover", True, ["global_cluster_identifier", "db_cluster_identifier"]],
-            ["failover", True, ["global_cluster_identifier", "db_cluster_identifier"]],
+            ["global_cluster_action", "switchover", ["global_cluster_identifier", "db_cluster_identifier"]],
+            ["global_cluster_action", "failover", ["global_cluster_identifier", "db_cluster_identifier"]],
         ],
         mutually_exclusive=[
             ["s3_bucket_name", "source_db_cluster_identifier", "snapshot_identifier"],
             ["use_latest_restorable_time", "restore_to_time"],
-            ["switchover", "failover", "remove_from_global_db"],
+            ["global_cluster_action", "remove_from_global_db"],
         ],
         supports_check_mode=True,
     )
@@ -1309,10 +1304,10 @@ def main():
     module.params["db_cluster_identifier"] = module.params["db_cluster_identifier"].lower()
     cluster = get_cluster(client, module, module.params["db_cluster_identifier"])
 
-    global_cluster_action = module.params.get("switchover") or module.params.get("failover")
+    global_cluster_action = module.params.get("global_cluster_action")
     if global_cluster_action:
         if module.params["state"] != "present":
-            module.fail_json(msg="The switchover and failover actions require state=present.")
+            module.fail_json(msg="The global_cluster_action parameter requires state=present.")
         if module.params.get("promote"):
             module.fail_json(msg="The switchover and failover actions cannot be combined with promote.")
         if not cluster:
