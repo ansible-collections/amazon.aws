@@ -1,0 +1,4 @@
+---
+test_id: "{{ tiny_prefix | lower }}"
+vector_bucket_name: "ansible-test-vi-{{ test_id }}"
+index_name: "ansible-test-idx-{{ test_id }}"
