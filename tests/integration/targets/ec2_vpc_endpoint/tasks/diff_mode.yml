@@ -1,0 +1,161 @@
+---
+# ============================================================
+# Gateway-focused diff coverage (policy + route table associations).
+# Interface subnet/SG associations are covered by unit tests; creating
+# interface endpoints here races with AWS async deletes.
+- name: Test diff mode for VPC endpoint policy and associations
+  vars:
+    diff_endpoint_policy:
+      Version: "2012-10-17"
+      Statement:
+        - Effect: Allow
+          Principal: "*"
+          Action:
+            - s3:GetObject
+            - s3:ListBucket
+          Resource: "*"
+  block:
+    - name: Create route tables for diff mode gateway tests
+      amazon.aws.ec2_vpc_route_table:
+        vpc_id: "{{ vpc_id }}"
+        tags:
+          Name: "{{ resource_prefix }}-diff-{{ item }}"
+          AnsibleTest: ec2_vpc_endpoint
+        subnets: []
+        routes: []
+      loop:
+        - a
+        - b
+      register: diff_rtb_creation
+
+    - ansible.builtin.set_fact:
+        diff_rtb_a: "{{ diff_rtb_creation.results[0].route_table.id }}"
+        diff_rtb_b: "{{ diff_rtb_creation.results[1].route_table.id }}"
+
+    - name: Create a gateway endpoint with policy and routes (CHECK MODE + DIFF)
+      amazon.aws.ec2_vpc_endpoint:
+        state: present
+        vpc_id: "{{ vpc_id }}"
+        service: "{{ endpoint_service_a }}"
+        policy: "{{ diff_endpoint_policy | to_json }}"
+        route_table_ids:
+          - "{{ diff_rtb_a }}"
+          - "{{ diff_rtb_b }}"
+      register: check_mode_result
+      check_mode: true
+      diff: true
+
+    - ansible.builtin.assert:
+        that:
+          - check_mode_result.changed
+          - check_mode_result.diff.before.route_table_ids | length == 0
+          - check_mode_result.diff.before.policy is none
+          - check_mode_result.diff.after.route_table_ids | length == 2
+          - check_mode_result.diff.after.route_table_ids | sort == [diff_rtb_a, diff_rtb_b] | sort
+          - check_mode_result.diff.after.policy.Version == "2012-10-17"
+          - check_mode_result.diff.after.policy.Statement | length == 1
+
+    - name: Create a gateway endpoint with policy and routes (DIFF)
+      amazon.aws.ec2_vpc_endpoint:
+        state: present
+        vpc_id: "{{ vpc_id }}"
+        service: "{{ endpoint_service_a }}"
+        policy: "{{ diff_endpoint_policy | to_json }}"
+        route_table_ids:
+          - "{{ diff_rtb_a }}"
+          - "{{ diff_rtb_b }}"
+        wait: true
+      register: result
+      diff: true
+
+    - ansible.builtin.assert:
+        that:
+          - result.changed
+          - result.result.vpc_endpoint_id.startswith('vpce-')
+          - result.diff.after.route_table_ids | sort == check_mode_result.diff.after.route_table_ids | sort
+          - result.diff.after.policy == check_mode_result.diff.after.policy
+          - result.diff.after.subnet_ids | length == 0
+          - result.diff.after.security_group_ids | length == 0
+
+    - ansible.builtin.set_fact:
+        diff_endpoint_id: "{{ result.result.vpc_endpoint_id }}"
+
+    # ============================================================
+
+    - name: Re-run create with routes in a different order (CHECK MODE + DIFF)
+      amazon.aws.ec2_vpc_endpoint:
+        state: present
+        vpc_id: "{{ vpc_id }}"
+        service: "{{ endpoint_service_a }}"
+        policy: "{{ diff_endpoint_policy | to_json }}"
+        route_table_ids:
+          - "{{ diff_rtb_b }}"
+          - "{{ diff_rtb_a }}"
+      register: check_mode_result
+      check_mode: true
+      diff: true
+
+    - ansible.builtin.assert:
+        that:
+          - not check_mode_result.changed
+          - check_mode_result.diff.before.route_table_ids | sort == check_mode_result.diff.after.route_table_ids | sort
+          - check_mode_result.diff.before.policy == check_mode_result.diff.after.policy
+
+    - name: Re-run create with routes in a different order (DIFF)
+      amazon.aws.ec2_vpc_endpoint:
+        state: present
+        vpc_id: "{{ vpc_id }}"
+        service: "{{ endpoint_service_a }}"
+        policy: "{{ diff_endpoint_policy | to_json }}"
+        route_table_ids:
+          - "{{ diff_rtb_b }}"
+          - "{{ diff_rtb_a }}"
+      register: result
+      diff: true
+
+    - ansible.builtin.assert:
+        that:
+          - not result.changed
+          - result.diff.before.route_table_ids | sort == result.diff.after.route_table_ids | sort
+          - result.diff.after.route_table_ids | sort == check_mode_result.diff.after.route_table_ids | sort
+
+    # ============================================================
+
+    - name: Delete the gateway endpoint (CHECK MODE + DIFF)
+      amazon.aws.ec2_vpc_endpoint:
+        state: absent
+        vpc_endpoint_id: "{{ diff_endpoint_id }}"
+      register: check_mode_result
+      check_mode: true
+      diff: true
+
+    - ansible.builtin.assert:
+        that:
+          - check_mode_result.changed
+          - check_mode_result.diff.before.route_table_ids | length == 2
+          - check_mode_result.diff.before.policy is not none
+          - check_mode_result.diff.after.route_table_ids | default([]) | length == 0
+          - check_mode_result.diff.after.policy is none
+
+    - name: Delete the gateway endpoint (DIFF)
+      amazon.aws.ec2_vpc_endpoint:
+        state: absent
+        vpc_endpoint_id: "{{ diff_endpoint_id }}"
+      register: result
+      diff: true
+
+    - ansible.builtin.assert:
+        that:
+          - result.changed
+          - result.diff.after.route_table_ids | length == 0
+          - result.diff.after.policy is none
+          - not result.diff.after.route_table_ids and not check_mode_result.diff.after.route_table_ids
+
+    - name: Delete route tables created for diff mode
+      amazon.aws.ec2_vpc_route_table:
+        state: absent
+        lookup: id
+        route_table_id: "{{ item }}"
+      loop:
+        - "{{ diff_rtb_a }}"
+        - "{{ diff_rtb_b }}"
