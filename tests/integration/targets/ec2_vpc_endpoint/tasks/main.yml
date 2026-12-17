@@ -738,8 +738,6 @@
         diff_subnet_id: "{{ interface_endpoint_create_subnet_check.subnet.id }}"
         diff_security_group_id: "{{ interface_endpoint_create_sg_check.group_id }}"
 
-    - ansible.builtin.include_tasks: diff_mode.yml
-
     - name: Create interface endpoint attached to a subnet
       amazon.aws.ec2_vpc_endpoint:
         state: present
@@ -765,6 +763,9 @@
     - ansible.builtin.assert:
         that:
           - create_interface_endpoint_with_sg_subnets_delete_check is changed
+
+    # Run after other interface tests so async deletes do not collide with matching.
+    - ansible.builtin.include_tasks: diff_mode.yml
 
   # ============================================================
   # BEGIN POST-TEST CLEANUP

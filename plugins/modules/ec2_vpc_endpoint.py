@@ -382,6 +382,10 @@ def get_endpoints(client, params: Dict[str, Any], endpoint_id: Optional[str] = N
     return normalized_result
 
 
+# States that can safely be treated as an existing endpoint for idempotent create.
+_MATCHABLE_ENDPOINT_STATES = ("available", "pending", "pendingAcceptance")
+
+
 def match_endpoints(route_table_ids, service_name, vpc_id, endpoint):
     found = False
     sorted_route_table_ids = []
@@ -408,6 +412,10 @@ def setup_creation(client, module: AnsibleAWSModule) -> Dict[str, Any]:
         # Try to use the module parameters to match any existing endpoints
         all_endpoints = get_endpoints(client, module.params, endpoint_id)
         for endpoint in all_endpoints:
+            # Ignore deleting/deleted/failed endpoints so a concurrent delete does not
+            # make present look like a no-op match.
+            if endpoint.get("State") not in _MATCHABLE_ENDPOINT_STATES:
+                continue
             if match_endpoints(route_table_ids, service_name, vpc_id, endpoint):
                 endpoint_id = endpoint["VpcEndpointId"]
                 matched_endpoint = endpoint

@@ -193,6 +193,18 @@
           - result.diff.after.subnet_ids | length == 0
           - result.diff.after.security_group_ids | length == 0
 
+    - name: Wait for interface endpoint deletion to finish
+      amazon.aws.ec2_vpc_endpoint_info:
+        vpc_endpoint_ids:
+          - "{{ diff_interface_endpoint_id }}"
+      register: deleted_interface_endpoint
+      failed_when: false
+      until: >
+        deleted_interface_endpoint.vpc_endpoints | default([]) | length == 0
+        or (deleted_interface_endpoint.msg is defined and 'does not exist' in deleted_interface_endpoint.msg)
+      retries: 30
+      delay: 10
+
     # ============================================================
 
     - name: Delete the gateway endpoint (CHECK MODE + DIFF)
