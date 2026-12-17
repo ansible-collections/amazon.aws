@@ -1,0 +1,8 @@
+---
+vpc_name: "{{ resource_prefix }}-vpce-svc-cfg"
+vpc_cidr: "10.229.0.0/16"
+subnet_cidr_1: "10.229.1.0/24"
+subnet_cidr_2: "10.229.2.0/24"
+# NLB names are limited to 32 characters, must be alphanumeric/hyphen and not end with a hyphen.
+nlb_name_1: "{{ resource_prefix[:26] | regex_replace('-+$', '') }}-nlb1"
+nlb_name_2: "{{ resource_prefix[:26] | regex_replace('-+$', '') }}-nlb2"
