@@ -108,6 +108,10 @@ notes:
   - Support for O(tags) and I(purge_tags) was added in release 1.5.0.
   - The I(policy_file) paramater was removed in release 6.0.0 please use the
     O(policy) option and the P(ansible.builtin.file#lookup) lookup plugin instead.
+  - Support for diff mode was added in release 12.3.0
+  - When running with C(--diff), the returned diff covers policy document, route table
+    associations, and subnet/security group associations. Tag changes are not included
+    in the before/after diff.
 extends_documentation_fragment:
   - amazon.aws.common.modules
   - amazon.aws.region.modules
@@ -253,7 +257,6 @@ from typing import Any
 from typing import Dict
 from typing import List
 from typing import Optional
-from typing import Tuple
 
 try:
     import botocore
@@ -274,6 +277,91 @@ from ansible_collections.amazon.aws.plugins.module_utils.exceptions import is_an
 from ansible_collections.amazon.aws.plugins.module_utils.modules import AnsibleAWSModule
 from ansible_collections.amazon.aws.plugins.module_utils.tagging import boto3_tag_specifications
 from ansible_collections.amazon.aws.plugins.module_utils.waiters import wait_for_resource_state
+
+
+def _parse_policy(policy: Any) -> Optional[Any]:
+    if policy is None or policy == "":
+        return None
+    if isinstance(policy, (dict, list)):
+        return policy
+    return json.loads(policy)
+
+
+def policy_to_diff(policy: Any) -> Optional[Any]:
+    """Parse and canonicalize a policy document for stable before/after comparison."""
+    parsed = _parse_policy(policy)
+    if parsed is None:
+        return None
+    return json.loads(json.dumps(parsed, sort_keys=True))
+
+
+def snapshot_endpoint_state(endpoint: Dict[str, Any]) -> Dict[str, Any]:
+    """Build a diff-friendly snapshot from a boto3 VPC endpoint description."""
+    policy = endpoint.get("PolicyDocument")
+    if policy is None:
+        policy = endpoint.get("policy_document")
+
+    route_table_ids = endpoint.get("RouteTableIds")
+    if route_table_ids is None:
+        route_table_ids = endpoint.get("route_table_ids") or []
+
+    subnet_ids = endpoint.get("SubnetIds")
+    if subnet_ids is None:
+        subnet_ids = endpoint.get("subnet_ids") or []
+
+    security_group_ids: List[str] = []
+    groups = endpoint.get("Groups")
+    if groups is None:
+        groups = endpoint.get("groups") or []
+    if groups and isinstance(groups[0], dict):
+        for group in groups:
+            group_id = group.get("GroupId") or group.get("group_id")
+            if group_id:
+                security_group_ids.append(group_id)
+    else:
+        security_group_ids = list(endpoint.get("SecurityGroupIds") or endpoint.get("security_group_ids") or [])
+
+    return {
+        "policy": policy_to_diff(policy),
+        "route_table_ids": list(route_table_ids),
+        "subnet_ids": list(subnet_ids),
+        "security_group_ids": security_group_ids,
+    }
+
+
+def desired_endpoint_state(module: AnsibleAWSModule) -> Dict[str, Any]:
+    """Predicted after-state from module parameters for check mode."""
+    policy = None
+    if module.params.get("policy"):
+        try:
+            policy = policy_to_diff(module.params.get("policy"))
+        except (TypeError, ValueError) as e:
+            module.fail_json(msg=str(e), exception=traceback.format_exc())
+
+    return {
+        "policy": policy,
+        "route_table_ids": list(module.params.get("route_table_ids") or []),
+        "subnet_ids": list(module.params.get("vpc_endpoint_subnets") or []),
+        "security_group_ids": list(module.params.get("vpc_endpoint_security_groups") or []),
+    }
+
+
+def normalize_diff(buffer: Dict[str, Any]) -> Dict[str, Any]:
+    """Sort association lists for stable before/after comparison."""
+
+    def _normalize_state(state: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+        state = state or {}
+        return {
+            "policy": state.get("policy"),
+            "route_table_ids": sorted(state.get("route_table_ids") or []),
+            "subnet_ids": sorted(state.get("subnet_ids") or []),
+            "security_group_ids": sorted(state.get("security_group_ids") or []),
+        }
+
+    return {
+        "before": _normalize_state(buffer.get("before")),
+        "after": _normalize_state(buffer.get("after")),
+    }
 
 
 def get_endpoints(client, params: Dict[str, Any], endpoint_id: Optional[str] = None) -> List[Dict[str, Any]]:
@@ -308,12 +396,13 @@ def match_endpoints(route_table_ids, service_name, vpc_id, endpoint):
     return found
 
 
-def setup_creation(client, module: AnsibleAWSModule) -> Tuple[bool, Dict[str, Any]]:
+def setup_creation(client, module: AnsibleAWSModule) -> Dict[str, Any]:
     endpoint_id = module.params.get("vpc_endpoint_id")
     route_table_ids = module.params.get("route_table_ids")
     service_name = module.params.get("service")
     vpc_id = module.params.get("vpc_id")
     changed = False
+    matched_endpoint: Optional[Dict[str, Any]] = None
 
     if not endpoint_id:
         # Try to use the module parameters to match any existing endpoints
@@ -321,7 +410,16 @@ def setup_creation(client, module: AnsibleAWSModule) -> Tuple[bool, Dict[str, An
         for endpoint in all_endpoints:
             if match_endpoints(route_table_ids, service_name, vpc_id, endpoint):
                 endpoint_id = endpoint["VpcEndpointId"]
+                matched_endpoint = endpoint
                 break
+
+    before: Dict[str, Any] = {}
+    if matched_endpoint and module._diff:  # pylint: disable=protected-access
+        before = snapshot_endpoint_state(matched_endpoint)
+    elif endpoint_id and module._diff:  # pylint: disable=protected-access
+        existing = get_endpoints(client, module.params, endpoint_id=endpoint_id)
+        if existing:
+            before = snapshot_endpoint_state(existing[0])
 
     if endpoint_id:
         # If we have an endpoint now, just ensure tags and exit
@@ -335,14 +433,18 @@ def setup_creation(client, module: AnsibleAWSModule) -> Tuple[bool, Dict[str, An
                 purge_tags=module.params.get("purge_tags"),
             )
         normalized_result = get_endpoints(client, module.params, endpoint_id=endpoint_id)[0]
-        return changed, camel_dict_to_snake_dict(normalized_result, ignore_list=["Tags"])
+        result: Dict[str, Any] = {
+            "changed": changed,
+            "result": camel_dict_to_snake_dict(normalized_result, ignore_list=["Tags"]),
+        }
+        if module._diff:  # pylint: disable=protected-access
+            result["diff"] = {"before": before, "after": snapshot_endpoint_state(normalized_result)}
+        return result
 
-    changed, result = create_aws_vpc_endpoint(client, module)
-
-    return changed, camel_dict_to_snake_dict(result, ignore_list=["Tags"])
+    return create_aws_vpc_endpoint(client, module)
 
 
-def create_aws_vpc_endpoint(client, module: AnsibleAWSModule) -> Tuple[bool, Dict[str, Any]]:
+def create_aws_vpc_endpoint(client, module: AnsibleAWSModule) -> Dict[str, Any]:
     params = {}
     changed = False
     token_provided = False
@@ -354,9 +456,13 @@ def create_aws_vpc_endpoint(client, module: AnsibleAWSModule) -> Tuple[bool, Dic
         module.fail_json(msg="Route table IDs are only supported for Gateway type VPC Endpoint.")
 
     if module.check_mode:
-        changed = True
-        result = "Would have created VPC Endpoint if not in check mode"
-        module.exit_json(changed=changed, result=result)
+        result: Dict[str, Any] = {
+            "changed": True,
+            "result": "Would have created VPC Endpoint if not in check mode",
+        }
+        if module._diff:  # pylint: disable=protected-access
+            result["diff"] = {"before": {}, "after": desired_endpoint_state(module)}
+        return result
 
     if module.params.get("route_table_ids"):
         params["RouteTableIds"] = module.params.get("route_table_ids")
@@ -375,9 +481,9 @@ def create_aws_vpc_endpoint(client, module: AnsibleAWSModule) -> Tuple[bool, Dic
     policy = None
     if module.params.get("policy"):
         try:
-            policy = json.loads(module.params.get("policy"))
-        except ValueError as e:
-            module.fail_json(msg=str(e), exception=traceback.format_exc(), **camel_dict_to_snake_dict(e.response))
+            policy = _parse_policy(module.params.get("policy"))
+        except (TypeError, ValueError) as e:
+            module.fail_json(msg=str(e), exception=traceback.format_exc())
 
     if policy:
         params["PolicyDocument"] = json.dumps(policy)
@@ -409,29 +515,47 @@ def create_aws_vpc_endpoint(client, module: AnsibleAWSModule) -> Tuple[bool, Dic
 
     # describe and normalize iso datetime fields in result after adding tags
     normalized_result = get_endpoints(client, module.params, endpoint_id=result["VpcEndpointId"])[0]
-    return changed, normalized_result
+    response: Dict[str, Any] = {
+        "changed": changed,
+        "result": camel_dict_to_snake_dict(normalized_result, ignore_list=["Tags"]),
+    }
+    if module._diff:  # pylint: disable=protected-access
+        response["diff"] = {"before": {}, "after": snapshot_endpoint_state(normalized_result)}
+    return response
 
 
-def setup_removal(client, module: AnsibleAWSModule) -> Tuple[bool, Dict[str, Any]]:
-    changed = False
+def setup_removal(client, module: AnsibleAWSModule) -> Dict[str, Any]:
+    vpc_endpoint_id = module.params.get("vpc_endpoint_id")
+    before: Dict[str, Any] = {}
+
+    try:
+        exists = describe_vpc_endpoints(client, VpcEndpointIds=[vpc_endpoint_id])
+    except AnsibleEC2Error as e:
+        module.fail_json_aws(e, msg="Failed to get endpoints")
+
+    if not exists:
+        return {
+            "changed": False,
+            "result": {"msg": "Endpoint does not exist, nothing to delete."},
+        }
+
+    if module._diff:  # pylint: disable=protected-access
+        before = snapshot_endpoint_state(exists[0])
 
     if module.check_mode:
-        try:
-            result = {"msg": "Would have deleted VPC Endpoint if not in check mode"}
-            changed = True
-            exists = describe_vpc_endpoints(client, VpcEndpointIds=[module.params.get("vpc_endpoint_id")])
-            if not exists:
-                result = {"msg": "Endpoint does not exist, nothing to delete."}
-                changed = False
-        except AnsibleEC2Error as e:
-            module.fail_json_aws(e, msg="Failed to get endpoints")
+        result: Dict[str, Any] = {
+            "changed": True,
+            "result": {"msg": "Would have deleted VPC Endpoint if not in check mode"},
+        }
+        if module._diff:  # pylint: disable=protected-access
+            result["diff"] = {"before": before, "after": {}}
+        return result
 
-        return changed, result
-
-    vpc_endpoint_ids = module.params.get("vpc_endpoint_id")
+    vpc_endpoint_ids = vpc_endpoint_id
     if isinstance(vpc_endpoint_ids, str):
         vpc_endpoint_ids = [vpc_endpoint_ids]
 
+    changed = False
     try:
         result = delete_vpc_endpoints(client, vpc_endpoint_ids)
         if len(result) < len(vpc_endpoint_ids):
@@ -447,7 +571,11 @@ def setup_removal(client, module: AnsibleAWSModule) -> Tuple[bool, Dict[str, Any
 
     except AnsibleEC2Error as e:
         module.fail_json_aws(e, "Failed to delete VPC endpoint")
-    return changed, result
+
+    response: Dict[str, Any] = {"changed": changed, "result": result}
+    if module._diff:  # pylint: disable=protected-access
+        response["diff"] = {"before": before, "after": {}}
+    return response
 
 
 def main() -> None:
@@ -519,13 +647,16 @@ def main() -> None:
     try:
         # Ensure resource is present
         if state == "present":
-            (changed, results) = setup_creation(ec2, module)
+            result = setup_creation(ec2, module)
         else:
-            (changed, results) = setup_removal(ec2, module)
+            result = setup_removal(ec2, module)
     except AnsibleEC2Error as e:
         module.fail_json_aws_error(e)
 
-    module.exit_json(changed=changed, result=results)
+    diff = result.pop("diff", None)
+    if module._diff and diff is not None:  # pylint: disable=protected-access
+        result["diff"] = normalize_diff(diff)
+    module.exit_json(**result)
 
 
 if __name__ == "__main__":
