@@ -1,0 +1,210 @@
+---
+# ============================================================
+- name: Test diff mode for route table routes and associations
+  vars:
+    diff_rt_name: "{{ resource_prefix }}_diff_route_table"
+  block:
+    - name: Create a route table with routes (CHECK MODE + DIFF)
+      amazon.aws.ec2_vpc_route_table:
+        vpc_id: "{{ vpc.vpc.id }}"
+        tags:
+          Name: "{{ diff_rt_name }}"
+        subnets: "{{ public_subnets[:2] }}"
+        routes:
+          - dest: "0.0.0.0/0"
+            gateway_id: igw
+          - dest: "::/0"
+            gateway_id: igw
+      register: check_mode_result
+      check_mode: true
+      diff: true
+
+    - ansible.builtin.assert:
+        that:
+          - check_mode_result.changed
+          - check_mode_result.diff.before.routes | length == 0
+          - check_mode_result.diff.before.subnets | length == 0
+          - check_mode_result.diff.after.routes | length == 2
+          - check_mode_result.diff.after.subnets | length == 2
+          - check_mode_result.diff.after.subnets | sort == public_subnets[:2] | sort
+
+    - name: Create a route table with routes (DIFF)
+      amazon.aws.ec2_vpc_route_table:
+        vpc_id: "{{ vpc.vpc.id }}"
+        tags:
+          Name: "{{ diff_rt_name }}"
+        subnets: "{{ public_subnets[:2] }}"
+        routes:
+          - dest: "0.0.0.0/0"
+            gateway_id: igw
+          - dest: "::/0"
+            gateway_id: igw
+      register: result
+      diff: true
+
+    - ansible.builtin.assert:
+        that:
+          - result.changed
+          - result.route_table.id.startswith('rtb-')
+          - result.diff.after.routes == check_mode_result.diff.after.routes
+          - result.diff.after.subnets | sort == check_mode_result.diff.after.subnets | sort
+
+    # ============================================================
+
+    - name: Add routes to make sorting occur (CHECK MODE + DIFF)
+      amazon.aws.ec2_vpc_route_table:
+        vpc_id: "{{ vpc.vpc.id }}"
+        tags:
+          Name: "{{ diff_rt_name }}"
+        subnets: "{{ public_subnets[:2] }}"
+        routes:
+          - dest: "0.0.0.0/0"
+            gateway_id: igw
+          - dest: "::/0"
+            gateway_id: igw
+          - dest: "172.16.0.0/12"
+            gateway_id: "{{ transit_gateway.transit_gateway.transit_gateway_id }}"
+      register: check_mode_result
+      check_mode: true
+      diff: true
+
+    - ansible.builtin.assert:
+        that:
+          - check_mode_result.changed
+
+    - name: Add routes in a different order to test sorting consistency (DIFF)
+      amazon.aws.ec2_vpc_route_table:
+        vpc_id: "{{ vpc.vpc.id }}"
+        tags:
+          Name: "{{ diff_rt_name }}"
+        subnets: "{{ public_subnets[:2] }}"
+        routes:
+          - dest: "172.16.0.0/12"
+            gateway_id: "{{ transit_gateway.transit_gateway.transit_gateway_id }}"
+          - dest: "::/0"
+            gateway_id: igw
+          - dest: "0.0.0.0/0"
+            gateway_id: igw
+      register: result
+      diff: true
+
+    - ansible.builtin.assert:
+        that:
+          - result.changed
+          - result.diff.after.routes == check_mode_result.diff.after.routes
+
+    # ============================================================
+
+    - name: Purge routes (CHECK MODE + DIFF)
+      amazon.aws.ec2_vpc_route_table:
+        vpc_id: "{{ vpc.vpc.id }}"
+        tags:
+          Name: "{{ diff_rt_name }}"
+        subnets: "{{ public_subnets[:2] }}"
+        routes:
+          - dest: "0.0.0.0/0"
+            gateway_id: igw
+      register: check_mode_result
+      check_mode: true
+      diff: true
+
+    - ansible.builtin.assert:
+        that:
+          - check_mode_result.changed
+          - check_mode_result.diff.after.routes | length == 1
+          - check_mode_result.diff.after.routes[0].destination_cidr_block == "0.0.0.0/0"
+
+    - name: Purge routes (DIFF)
+      amazon.aws.ec2_vpc_route_table:
+        vpc_id: "{{ vpc.vpc.id }}"
+        tags:
+          Name: "{{ diff_rt_name }}"
+        subnets: "{{ public_subnets[:2] }}"
+        routes:
+          - dest: "0.0.0.0/0"
+            gateway_id: igw
+      register: result
+      diff: true
+
+    - ansible.builtin.assert:
+        that:
+          - result.changed
+          - result.diff.after.routes == check_mode_result.diff.after.routes
+
+    # ============================================================
+
+    - name: Update subnet associations (CHECK MODE + DIFF)
+      amazon.aws.ec2_vpc_route_table:
+        vpc_id: "{{ vpc.vpc.id }}"
+        tags:
+          Name: "{{ diff_rt_name }}"
+        subnets: "{{ [public_subnets[0]] }}"
+        routes:
+          - dest: "0.0.0.0/0"
+            gateway_id: igw
+      register: check_mode_result
+      check_mode: true
+      diff: true
+
+    - ansible.builtin.assert:
+        that:
+          - check_mode_result.changed
+          - check_mode_result.diff.before.subnets | length == 2
+          - check_mode_result.diff.after.subnets | length == 1
+          - check_mode_result.diff.after.subnets | sort == [public_subnets[0]] | sort
+
+    - name: Update subnet associations (DIFF)
+      amazon.aws.ec2_vpc_route_table:
+        vpc_id: "{{ vpc.vpc.id }}"
+        tags:
+          Name: "{{ diff_rt_name }}"
+        subnets: "{{ [public_subnets[0]] }}"
+        routes:
+          - dest: "0.0.0.0/0"
+            gateway_id: igw
+      register: result
+      diff: true
+
+    - ansible.builtin.assert:
+        that:
+          - result.changed
+          - result.diff.before.subnets | length == 2
+          - result.diff.after.subnets | length == 1
+          - result.diff.after.subnets | sort == check_mode_result.diff.after.subnets | sort
+          - result.diff.after.subnets | sort == [public_subnets[0]] | sort
+
+    # ============================================================
+
+    - name: Delete the route table (CHECK MODE + DIFF)
+      amazon.aws.ec2_vpc_route_table:
+        vpc_id: "{{ vpc.vpc.id }}"
+        tags:
+          Name: "{{ diff_rt_name }}"
+        state: absent
+      register: check_mode_result
+      check_mode: true
+      diff: true
+
+    - ansible.builtin.assert:
+        that:
+          - check_mode_result.changed
+          - check_mode_result.diff.before.routes | length >= 1
+          - check_mode_result.diff.after.routes | default([]) | length == 0
+          - check_mode_result.diff.after.subnets | default([]) | length == 0
+
+    - name: Delete the route table (DIFF)
+      amazon.aws.ec2_vpc_route_table:
+        vpc_id: "{{ vpc.vpc.id }}"
+        tags:
+          Name: "{{ diff_rt_name }}"
+        lookup: tag
+        state: absent
+      register: result
+      diff: true
+
+    - ansible.builtin.assert:
+        that:
+          - result.changed
+          - result.diff.after.routes | length == 0
+          - result.diff.after.subnets | length == 0
+          - not result.diff.after.routes and not check_mode_result.diff.after.routes
