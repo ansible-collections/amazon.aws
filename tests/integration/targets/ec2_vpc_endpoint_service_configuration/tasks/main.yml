@@ -1,0 +1,315 @@
+---
+- name: ec2_vpc_endpoint_service_configuration integration tests
+  module_defaults:
+    group/aws:
+      access_key: "{{ aws_access_key }}"
+      secret_key: "{{ aws_secret_key }}"
+      session_token: "{{ security_token | default(omit) }}"
+      region: "{{ aws_region }}"
+  block:
+    # ============================================================
+    # SETUP: VPC, subnets and two Network Load Balancers
+    # ============================================================
+    - name: Get availability zones for the region
+      amazon.aws.aws_az_info:
+      register: az_info
+
+    - name: Create a VPC
+      amazon.aws.ec2_vpc_net:
+        name: "{{ vpc_name }}"
+        cidr_block: "{{ vpc_cidr }}"
+        tags:
+          AnsibleTest: ec2_vpc_endpoint_service_configuration
+          AnsibleRun: "{{ resource_prefix }}"
+      register: vpc
+
+    - name: Create two subnets (one per AZ) for the NLBs
+      amazon.aws.ec2_vpc_subnet:
+        vpc_id: "{{ vpc.vpc.id }}"
+        cidr: "{{ item.cidr }}"
+        az: "{{ item.az }}"
+        tags:
+          AnsibleTest: ec2_vpc_endpoint_service_configuration
+          AnsibleRun: "{{ resource_prefix }}"
+      loop:
+        - cidr: "{{ subnet_cidr_1 }}"
+          az: "{{ az_info.availability_zones[0].zone_name }}"
+        - cidr: "{{ subnet_cidr_2 }}"
+          az: "{{ az_info.availability_zones[1].zone_name }}"
+      register: subnets
+
+    - name: Create the first Network Load Balancer (the service backend)
+      community.aws.elb_network_lb:
+        name: "{{ nlb_name_1 }}"
+        subnets: "{{ subnets.results | map(attribute='subnet.id') | list }}"
+        scheme: internal
+        state: present
+        wait: true
+        tags:
+          AnsibleTest: ec2_vpc_endpoint_service_configuration
+          AnsibleRun: "{{ resource_prefix }}"
+      register: nlb_1
+
+    - name: Create a second Network Load Balancer (used to test add/remove modify calls)
+      community.aws.elb_network_lb:
+        name: "{{ nlb_name_2 }}"
+        subnets: "{{ subnets.results | map(attribute='subnet.id') | list }}"
+        scheme: internal
+        state: present
+        wait: true
+        tags:
+          AnsibleTest: ec2_vpc_endpoint_service_configuration
+          AnsibleRun: "{{ resource_prefix }}"
+      register: nlb_2
+
+    # ============================================================
+    # TEST: create (check mode -> create -> describe)
+    # ============================================================
+    - name: Create the service configuration in check mode
+      amazon.aws.ec2_vpc_endpoint_service_configuration:
+        state: present
+        acceptance_required: true
+        network_load_balancer_arns:
+          - "{{ nlb_1.load_balancer_arn }}"
+        tags:
+          Name: "{{ resource_prefix }}-service"
+      check_mode: true
+      register: create_check
+
+    - name: Assert check mode reports a change but creates nothing
+      ansible.builtin.assert:
+        that:
+          - create_check is changed
+
+    - name: Confirm no service configuration was created in check mode
+      amazon.aws.ec2_vpc_endpoint_service_configuration_info:
+        filters:
+          tag:Name:
+            - "{{ resource_prefix }}-service"
+      register: after_create_check
+
+    - name: Assert no matching service configuration exists yet
+      ansible.builtin.assert:
+        that:
+          - after_create_check.service_configurations | length == 0
+
+    - name: Create the service configuration
+      amazon.aws.ec2_vpc_endpoint_service_configuration:
+        state: present
+        acceptance_required: true
+        network_load_balancer_arns:
+          - "{{ nlb_1.load_balancer_arn }}"
+        tags:
+          Name: "{{ resource_prefix }}-service"
+      register: create
+
+    - name: Record the service id
+      ansible.builtin.set_fact:
+        endpoint_service_id: "{{ create.service_configuration.service_id }}"
+
+    - name: Assert the service configuration was created
+      ansible.builtin.assert:
+        that:
+          - create is changed
+          - create.service_configuration.service_id is defined
+          - create.service_configuration.acceptance_required | bool
+          - nlb_1.load_balancer_arn in create.service_configuration.network_load_balancer_arns
+          - create.service_configuration.tags.Name == resource_prefix ~ '-service'
+
+    # ============================================================
+    # TEST: idempotent update (same NLB + acceptance)
+    # ============================================================
+    - name: Re-run with identical configuration (idempotency)
+      amazon.aws.ec2_vpc_endpoint_service_configuration:
+        state: present
+        service_id: "{{ endpoint_service_id }}"
+        acceptance_required: true
+        network_load_balancer_arns:
+          - "{{ nlb_1.load_balancer_arn }}"
+        tags:
+          Name: "{{ resource_prefix }}-service"
+      register: update_idem
+
+    - name: Assert the identical update is idempotent
+      ansible.builtin.assert:
+        that:
+          - update_idem is not changed
+
+    # ============================================================
+    # TEST: modify - add a second load balancer
+    # ============================================================
+    - name: Add the second NLB in check mode
+      amazon.aws.ec2_vpc_endpoint_service_configuration:
+        state: present
+        service_id: "{{ endpoint_service_id }}"
+        network_load_balancer_arns:
+          - "{{ nlb_1.load_balancer_arn }}"
+          - "{{ nlb_2.load_balancer_arn }}"
+      check_mode: true
+      register: add_lb_check
+
+    - name: Assert add-LB check mode reports a change
+      ansible.builtin.assert:
+        that:
+          - add_lb_check is changed
+
+    - name: Add the second NLB to the service
+      amazon.aws.ec2_vpc_endpoint_service_configuration:
+        state: present
+        service_id: "{{ endpoint_service_id }}"
+        network_load_balancer_arns:
+          - "{{ nlb_1.load_balancer_arn }}"
+          - "{{ nlb_2.load_balancer_arn }}"
+      register: add_lb
+
+    - name: Assert the second NLB was added
+      ansible.builtin.assert:
+        that:
+          - add_lb is changed
+          - nlb_1.load_balancer_arn in add_lb.service_configuration.network_load_balancer_arns
+          - nlb_2.load_balancer_arn in add_lb.service_configuration.network_load_balancer_arns
+
+    # ============================================================
+    # TEST: modify - remove a load balancer and toggle acceptance
+    # ============================================================
+    - name: Remove the first NLB and disable acceptance
+      amazon.aws.ec2_vpc_endpoint_service_configuration:
+        state: present
+        service_id: "{{ endpoint_service_id }}"
+        acceptance_required: false
+        network_load_balancer_arns:
+          - "{{ nlb_2.load_balancer_arn }}"
+      register: remove_lb
+
+    - name: Assert the first NLB was removed and acceptance disabled
+      ansible.builtin.assert:
+        that:
+          - remove_lb is changed
+          - nlb_1.load_balancer_arn not in remove_lb.service_configuration.network_load_balancer_arns
+          - nlb_2.load_balancer_arn in remove_lb.service_configuration.network_load_balancer_arns
+          - not (remove_lb.service_configuration.acceptance_required | bool)
+
+    # ============================================================
+    # TEST: info - describe by service id
+    # ============================================================
+    - name: Describe the service configuration by id
+      amazon.aws.ec2_vpc_endpoint_service_configuration_info:
+        service_ids:
+          - "{{ endpoint_service_id }}"
+      register: describe
+
+    - name: Assert the describe returns the expected configuration
+      ansible.builtin.assert:
+        that:
+          - describe.service_configurations | length == 1
+          - describe.service_configurations[0].service_id == endpoint_service_id
+          - describe.service_configurations[0].tags.Name == resource_prefix ~ '-service'
+          - not (describe.service_configurations[0].acceptance_required | bool)
+
+    # ============================================================
+    # TEST: delete (check mode -> delete -> idempotency)
+    # ============================================================
+    - name: Delete the service configuration in check mode
+      amazon.aws.ec2_vpc_endpoint_service_configuration:
+        state: absent
+        service_id: "{{ endpoint_service_id }}"
+      check_mode: true
+      register: delete_check
+
+    - name: Assert delete check mode reports a change but deletes nothing
+      ansible.builtin.assert:
+        that:
+          - delete_check is changed
+
+    - name: Confirm the service configuration still exists after check mode
+      amazon.aws.ec2_vpc_endpoint_service_configuration_info:
+        service_ids:
+          - "{{ endpoint_service_id }}"
+      register: after_delete_check
+
+    - name: Assert the service configuration was not deleted in check mode
+      ansible.builtin.assert:
+        that:
+          - after_delete_check.service_configurations | length == 1
+
+    - name: Delete the service configuration
+      amazon.aws.ec2_vpc_endpoint_service_configuration:
+        state: absent
+        service_id: "{{ endpoint_service_id }}"
+      register: delete
+
+    - name: Assert the delete was reported as changed
+      ansible.builtin.assert:
+        that:
+          - delete is changed
+
+    - name: Delete the service configuration again (idempotency)
+      amazon.aws.ec2_vpc_endpoint_service_configuration:
+        state: absent
+        service_id: "{{ endpoint_service_id }}"
+      register: delete_idem
+
+    - name: Assert the second delete is idempotent
+      ansible.builtin.assert:
+        that:
+          - delete_idem is not changed
+
+    - name: Mark the service configuration as cleaned up
+      ansible.builtin.set_fact:
+        endpoint_service_id: ""
+
+  always:
+    # ============================================================
+    # TEARDOWN
+    # ============================================================
+    - name: Delete the service configuration (in case a test left it behind)
+      amazon.aws.ec2_vpc_endpoint_service_configuration:
+        state: absent
+        service_id: "{{ endpoint_service_id }}"
+      ignore_errors: true  # noqa: ignore-errors
+      when:
+        - endpoint_service_id is defined
+        - endpoint_service_id | length > 0
+
+    - name: Delete the Network Load Balancers
+      community.aws.elb_network_lb:
+        name: "{{ item }}"
+        state: absent
+        wait: true
+      loop:
+        - "{{ nlb_name_1 }}"
+        - "{{ nlb_name_2 }}"
+      ignore_errors: true  # noqa: ignore-errors
+
+    - name: Delete the subnets
+      amazon.aws.ec2_vpc_subnet:
+        state: absent
+        vpc_id: "{{ vpc.vpc.id }}"
+        cidr: "{{ item }}"
+      loop:
+        - "{{ subnet_cidr_1 }}"
+        - "{{ subnet_cidr_2 }}"
+      register: subnet_delete
+      # NLB deletion can leave network interfaces attached for a short while, which
+      # blocks subnet deletion with a DependencyViolation; retry until they drain.
+      until: subnet_delete is succeeded
+      retries: 20
+      delay: 15
+      ignore_errors: true  # noqa: ignore-errors
+      when:
+        - vpc is defined
+        - vpc.vpc is defined
+
+    - name: Delete the VPC
+      amazon.aws.ec2_vpc_net:
+        state: absent
+        name: "{{ vpc_name }}"
+        cidr_block: "{{ vpc_cidr }}"
+      register: vpc_delete
+      until: vpc_delete is succeeded
+      retries: 10
+      delay: 15
+      ignore_errors: true  # noqa: ignore-errors
+      when:
+        - vpc is defined
+        - vpc.vpc is defined

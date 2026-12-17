@@ -1,0 +1,3 @@
+minor_changes:
+  - ec2_vpc_endpoint_service_configuration - new module to create, modify and delete the provider side of a VPC endpoint service configuration (AWS PrivateLink) (https://github.com/ansible-collections/amazon.aws/pull/3324).
+  - ec2_vpc_endpoint_service_configuration_info - new module to describe VPC endpoint service configurations owned by the account (https://github.com/ansible-collections/amazon.aws/pull/3324).
