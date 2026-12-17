@@ -3,6 +3,7 @@
 # Copyright (c) 2026 Red Hat, Inc.
 # GNU General Public License v3.0+ (see COPYING or https://www.gnu.org/licenses/gpl-3.0.txt)
 
+import json
 from unittest.mock import MagicMock
 
 import pytest
@@ -122,7 +123,7 @@ class TestSnapshotAndDesiredState:
     def test_desired_endpoint_state(self):
         module = MagicMock()
         module.params = {
-            "policy": '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["s3:GetObject"],"Principal":"*","Resource":"arn:aws:s3:::example-bucket/*"}]}',
+            "policy": json.dumps(RESTRICTED_POLICY),
             "route_table_ids": ["rtb-bbb", "rtb-aaa"],
             "vpc_endpoint_subnets": ["subnet-aaa"],
             "vpc_endpoint_security_groups": ["sg-aaa"],
