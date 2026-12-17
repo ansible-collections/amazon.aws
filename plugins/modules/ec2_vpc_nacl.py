@@ -78,6 +78,7 @@ author:
   - Mike Mochan (@mmochan)
 notes:
   - Support for I(purge_tags) was added in release 4.0.0.
+  - Support for diff mode was added in release 12.3.0
   - When running with C(--diff), the returned diff covers ingress/egress rules and
     subnet associations. Tag changes are not included in the before/after diff.
 extends_documentation_fragment:
@@ -181,44 +182,46 @@ def icmp_present(entry: List[str]) -> bool:
     return len(entry) == 6 and entry[1] in ["icmp", "ipv6-icmp"] or entry[1] in [1, 58]
 
 
-def nacl_entry_to_list(entry: Dict[str, Any]) -> List[Any]:
-    """Convert a CamelCase boto3 NetworkAclEntry to the ansible list rule format."""
-    # [rule_num, protocol, allow/deny, cidr, icmp_type, icmp_code, port_from, port_to]
+def nacl_entry_to_dict(entry: Dict[str, Any]) -> Dict[str, Any]:
+    """Convert a CamelCase boto3 NetworkAclEntry to the ansible rule format."""
     protocol = str(entry["Protocol"])
-    elist: List[Any] = [
-        entry["RuleNumber"],
-        PROTOCOL_NAMES.get(protocol, protocol),
-        entry["RuleAction"],
-        entry.get("CidrBlock") or entry.get("Ipv6CidrBlock"),
-        None,
-        None,
-        None,
-        None,
-    ]
 
+    icmp_type: Optional[int] = None
+    icmp_code: Optional[int] = None
     if protocol in ("1", "58"):
         icmp = entry.get("IcmpTypeCode") or {}
-        elist[4] = icmp.get("Type")
-        elist[5] = icmp.get("Code")
+        icmp_type = icmp.get("Type")
+        icmp_code = icmp.get("Code")
 
+    port_from: Optional[int] = None
+    port_to: Optional[int] = None
     if protocol not in ("1", "6", "17", "58"):
         # Match describe behavior for protocols without an explicit port range
-        elist[6] = 0
-        elist[7] = 65535
+        port_from = 0
+        port_to = 65535
     elif "PortRange" in entry:
-        elist[6] = entry["PortRange"]["From"]
-        elist[7] = entry["PortRange"]["To"]
+        port_from = entry["PortRange"]["From"]
+        port_to = entry["PortRange"]["To"]
 
-    return elist
+    return dict(
+        rule_num=entry["RuleNumber"],
+        protocol=PROTOCOL_NAMES.get(protocol, protocol),
+        rule_action=entry["RuleAction"],
+        cidr=entry.get("CidrBlock") or entry.get("Ipv6CidrBlock"),
+        icmp_type=icmp_type,
+        icmp_code=icmp_code,
+        port_from=port_from,
+        port_to=port_to,
+    )
 
 
 def snapshot_nacl_state(nacl: Dict[str, Any]) -> Dict[str, Any]:
     """Build a diff-friendly snapshot from a boto3 NetworkAcl description."""
     entries = nacl.get("Entries") or []
     ingress = [
-        nacl_entry_to_list(rule) for rule in entries if rule.get("Egress") is False and rule["RuleNumber"] < 32767
+        nacl_entry_to_dict(rule) for rule in entries if rule.get("Egress") is False and rule["RuleNumber"] < 32767
     ]
-    egress = [nacl_entry_to_list(rule) for rule in entries if rule.get("Egress") is True and rule["RuleNumber"] < 32767]
+    egress = [nacl_entry_to_dict(rule) for rule in entries if rule.get("Egress") is True and rule["RuleNumber"] < 32767]
     subnets = [
         association["SubnetId"] for association in (nacl.get("Associations") or []) if association.get("SubnetId")
     ]
@@ -228,11 +231,11 @@ def snapshot_nacl_state(nacl: Dict[str, Any]) -> Dict[str, Any]:
 def desired_nacl_state(module: AnsibleAWSModule, subnets_ids: List[str]) -> Dict[str, Any]:
     """Predicted after-state from module parameters, normalized like AWS describe."""
     ingress = [
-        nacl_entry_to_list(ansible_to_boto3_dict_rule(rule, egress=False))
+        nacl_entry_to_dict(ansible_to_boto3_dict_rule(rule, egress=False))
         for rule in (module.params.get("ingress") or [])
     ]
     egress = [
-        nacl_entry_to_list(ansible_to_boto3_dict_rule(rule, egress=True))
+        nacl_entry_to_dict(ansible_to_boto3_dict_rule(rule, egress=True))
         for rule in (module.params.get("egress") or [])
     ]
     return {"ingress": ingress, "egress": egress, "subnets": list(subnets_ids)}
@@ -244,8 +247,8 @@ def normalize_diff(buffer: Dict[str, Any]) -> Dict[str, Any]:
     def _normalize_state(state: Optional[Dict[str, Any]]) -> Dict[str, Any]:
         state = state or {}
         return {
-            "ingress": sorted(state.get("ingress") or [], key=lambda rule: rule[0]),
-            "egress": sorted(state.get("egress") or [], key=lambda rule: rule[0]),
+            "ingress": sorted(state.get("ingress") or [], key=lambda rule: rule["rule_num"]),
+            "egress": sorted(state.get("egress") or [], key=lambda rule: rule["rule_num"]),
             "subnets": sorted(state.get("subnets") or []),
         }
 
