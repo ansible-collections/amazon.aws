@@ -276,9 +276,7 @@ def build_modify_params(module: AnsibleAWSModule, current: Dict[str, Any]) -> Di
     if gwlb["remove"]:
         params["RemoveGatewayLoadBalancerArns"] = gwlb["remove"]
 
-    ip_types = list_changes(
-        module.params.get("supported_ip_address_types"), current.get("SupportedIpAddressTypes", [])
-    )
+    ip_types = list_changes(module.params.get("supported_ip_address_types"), current.get("SupportedIpAddressTypes", []))
     if ip_types["add"]:
         params["AddSupportedIpAddressTypes"] = ip_types["add"]
     if ip_types["remove"]:
