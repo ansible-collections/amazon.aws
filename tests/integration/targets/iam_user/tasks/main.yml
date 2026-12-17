@@ -158,6 +158,8 @@
       ansible.builtin.include_tasks: search_group.yml
     - name: Test deletion
       ansible.builtin.include_tasks: deletion.yml
+    - name: Test the diff mode
+      ansible.builtin.include_tasks: diff_mode.yml
   always:
     - name: Remove group
       amazon.aws.iam_group:

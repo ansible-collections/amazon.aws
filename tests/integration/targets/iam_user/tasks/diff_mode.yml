@@ -1,0 +1,326 @@
+---
+# Validates --diff and --check --diff output for iam_user.
+
+- name: Validate iam_user diff mode
+  vars:
+    test_diff_path: "/{{ resource_prefix }}-diff/"
+    safe_managed_policy: AWSDenyAll
+  block:
+    # Create user (check_mode=true)
+    - name: Create user (check_mode=true)
+      amazon.aws.iam_user:
+        name: "{{ test_diff_user }}"
+        state: present
+        path: "{{ test_diff_path }}"
+        managed_policy:
+          - arn:aws:iam::aws:policy/AWSDenyAll
+        tags:
+          resource_prefix: "{{ resource_prefix }}"
+          scenario: diff
+      check_mode: true
+      diff: true
+      register: create_check
+
+    - name: Assert the predicted diff describes a user that does not exist yet
+      ansible.builtin.assert:
+        that:
+          - create_check is changed
+          - create_check.diff.before == {}
+          - '"create_date" in create_check.diff.after'
+          - create_check.diff.after.user_name == test_diff_user
+          - create_check.diff.after.path == test_diff_path
+          - 'create_check.diff.after.tags == {"resource_prefix": resource_prefix, "scenario": "diff"}'
+          - after_policies == [safe_managed_policy]
+      vars:
+        after_policies: "{{ create_check.diff.after.attached_policies | map(attribute='policy_name') | list }}"
+
+    # Create user
+    - name: Create user
+      amazon.aws.iam_user:
+        name: "{{ test_diff_user }}"
+        state: present
+        path: "{{ test_diff_path }}"
+        managed_policy:
+          - arn:aws:iam::aws:policy/AWSDenyAll
+        tags:
+          resource_prefix: "{{ resource_prefix }}"
+          scenario: diff
+      diff: true
+      register: create_user
+
+    - name: Assert the diff describes an existing user
+      ansible.builtin.assert:
+        that:
+          - create_user is changed
+          - create_user.diff.before == {}
+          - '"arn" in create_user.diff.after'
+          - '"user_id" in create_user.diff.after'
+          - '"create_date" in create_user.diff.after'
+          - create_user.diff.after.user_name == test_diff_user
+          - create_user.diff.after.path == test_diff_path
+          - 'create_user.diff.after.tags == {"resource_prefix": resource_prefix, "scenario": "diff"}'
+          - after_policies == [safe_managed_policy]
+      vars:
+        after_policies: "{{ create_user.diff.after.attached_policies | map(attribute='policy_name') | list }}"
+
+    # Create user idempotency with check mode
+    - name: Create user - idempotency/check_mode
+      amazon.aws.iam_user:
+        name: "{{ test_diff_user }}"
+        state: present
+        path: "{{ test_diff_path }}"
+        managed_policy:
+          - arn:aws:iam::aws:policy/AWSDenyAll
+        tags:
+          resource_prefix: "{{ resource_prefix }}"
+          scenario: diff
+      diff: true
+      check_mode: true
+      register: create_idempotent_check
+
+    - name: Assert that no change and no diff were reported
+      ansible.builtin.assert:
+        that:
+          - create_idempotent_check is not changed
+          - create_idempotent_check.diff.before == create_idempotent_check.diff.after
+
+    # Create user idempotency
+    - name: Create user - idempotency
+      amazon.aws.iam_user:
+        name: "{{ test_diff_user }}"
+        state: present
+        path: "{{ test_diff_path }}"
+        managed_policy:
+          - arn:aws:iam::aws:policy/AWSDenyAll
+        tags:
+          resource_prefix: "{{ resource_prefix }}"
+          scenario: diff
+      diff: true
+      register: create_idempotent
+
+    - name: Assert that no change and no diff were reported
+      ansible.builtin.assert:
+        that:
+          - create_idempotent is not changed
+          - create_idempotent.diff.before == create_idempotent.diff.after
+
+    # Update user path
+    - name: Update user path
+      amazon.aws.iam_user:
+        name: "{{ test_diff_user }}"
+        state: present
+        path: "{{ test_diff_path }}child/"
+        managed_policy:
+          - arn:aws:iam::aws:policy/AWSDenyAll
+        tags:
+          resource_prefix: "{{ resource_prefix }}"
+          scenario: diff
+      diff: true
+      check_mode: true
+      register: update_path_check_mode
+
+    - name: Assert the predicted diff describes diff on user path
+      ansible.builtin.assert:
+        that:
+          - update_path_check_mode is changed
+          - update_path_check_mode.diff.before.path == test_diff_path
+          - update_path_check_mode.diff.after.path == test_diff_path+'child/'
+          - user_before_without_path == user_after_without_path
+      vars:
+        user_before_without_path: "{{ update_path_check_mode.diff.before | ansible.utils.remove_keys(target=['path']) }}"
+        user_after_without_path: "{{ update_path_check_mode.diff.after | ansible.utils.remove_keys(target=['path']) }}"
+
+    # Update user path
+    - name: Update user path
+      amazon.aws.iam_user:
+        name: "{{ test_diff_user }}"
+        state: present
+        path: "{{ test_diff_path }}child/"
+        managed_policy:
+          - arn:aws:iam::aws:policy/AWSDenyAll
+        tags:
+          resource_prefix: "{{ resource_prefix }}"
+          scenario: diff
+      diff: true
+      register: update_path
+
+    - name: Assert the diff show the path only
+      ansible.builtin.assert:
+        that:
+          - update_path is changed
+          - update_path.diff.before.path == test_diff_path
+          - update_path.diff.after.path == test_diff_path+'child/'
+          - user_before_without_path == user_after_without_path
+      vars:
+        user_before_without_path: "{{ update_path_check_mode.diff.before | ansible.utils.remove_keys(target=['path']) }}"
+        user_after_without_path: "{{ update_path_check_mode.diff.after | ansible.utils.remove_keys(target=['path']) }}"
+
+    # Update attached policies (check mode)
+    - name: Update user attached policies
+      amazon.aws.iam_user:
+        name: "{{ test_diff_user }}"
+        state: present
+        path: "{{ test_diff_path }}child/"
+        managed_policy:
+          - arn:aws:iam::aws:policy/ReadOnlyAccess
+        tags:
+          resource_prefix: "{{ resource_prefix }}"
+          scenario: diff
+      diff: true
+      check_mode: true
+      register: update_policies_check
+
+    - name: Assert the diff show the attached policies only
+      ansible.builtin.assert:
+        that:
+          - update_policies_check is changed
+          - user_before_without_policies == user_after_without_policies
+          - after_policies != before_policies
+      vars:
+        user_before_without_policies: "{{ update_policies_check.diff.before | ansible.utils.remove_keys(target=['attached_policies']) }}"
+        user_after_without_policies: "{{ update_policies_check.diff.after | ansible.utils.remove_keys(target=['attached_policies']) }}"
+        before_policies: "{{ update_policies_check.diff.before.attached_policies | map(attribute='policy_name') | list }}"
+        after_policies: "{{ update_policies_check.diff.after.attached_policies | map(attribute='policy_name') | list }}"
+
+    # Update attached policies
+    - name: Update user attached policies
+      amazon.aws.iam_user:
+        name: "{{ test_diff_user }}"
+        state: present
+        path: "{{ test_diff_path }}child/"
+        managed_policy:
+          - arn:aws:iam::aws:policy/ReadOnlyAccess
+        tags:
+          resource_prefix: "{{ resource_prefix }}"
+          scenario: diff
+      diff: true
+      register: update_policies
+
+    - name: Assert the diff show the attached policies only
+      ansible.builtin.assert:
+        that:
+          - update_policies is changed
+          - user_before_without_policies == user_after_without_policies
+          - after_policies != before_policies
+      vars:
+        user_before_without_policies: "{{ update_policies.diff.before | ansible.utils.remove_keys(target=['attached_policies']) }}"
+        user_after_without_policies: "{{ update_policies.diff.after | ansible.utils.remove_keys(target=['attached_policies']) }}"
+        before_policies: "{{ update_policies.diff.before.attached_policies | map(attribute='policy_name') | list }}"
+        after_policies: "{{ update_policies.diff.after.attached_policies | map(attribute='policy_name') | list }}"
+
+    # Update user tags (check_mode)
+    - name: Update user tags - check mode
+      amazon.aws.iam_user:
+        name: "{{ test_diff_user }}"
+        state: present
+        path: "{{ test_diff_path }}child/"
+        managed_policy:
+          - arn:aws:iam::aws:policy/ReadOnlyAccess
+        tags:
+          another: value
+      diff: true
+      check_mode: true
+      register: update_tag_check_mode
+
+    - name: Assert the diff show the tags only
+      ansible.builtin.assert:
+        that:
+          - update_tag_check_mode is changed
+          - 'update_tag_check_mode.diff.before.tags == {"resource_prefix": resource_prefix, "scenario": "diff"}'
+          - 'update_tag_check_mode.diff.after.tags == {"another": "value"}'
+          - user_before_without_tags == user_after_without_tags
+      vars:
+        user_before_without_tags: "{{ update_tag_check_mode.diff.before | ansible.utils.remove_keys(target=['tags']) }}"
+        user_after_without_tags: "{{ update_tag_check_mode.diff.after | ansible.utils.remove_keys(target=['tags']) }}"
+
+    # Update user tags
+    - name: Update user tags
+      amazon.aws.iam_user:
+        name: "{{ test_diff_user }}"
+        state: present
+        path: "{{ test_diff_path }}child/"
+        managed_policy:
+          - arn:aws:iam::aws:policy/ReadOnlyAccess
+        tags:
+          another: value
+      diff: true
+      register: update_user_tag
+
+    - name: Assert the diff show the tags only
+      ansible.builtin.assert:
+        that:
+          - update_user_tag is changed
+          - 'update_user_tag.diff.before.tags == {"resource_prefix": resource_prefix, "scenario": "diff"}'
+          - 'update_user_tag.diff.after.tags == {"another": "value"}'
+          - user_before_without_tags == user_after_without_tags
+      vars:
+        user_before_without_tags: "{{ update_user_tag.diff.before | ansible.utils.remove_keys(target=['tags']) }}"
+        user_after_without_tags: "{{ update_user_tag.diff.after | ansible.utils.remove_keys(target=['tags']) }}"
+    
+    # Delete user (check mode)
+    - name: Delete User
+      amazon.aws.iam_user:
+        name: "{{ test_diff_user }}"
+        state: absent
+      diff: true
+      check_mode: true
+      register: delete_user_check_mode
+
+    - name: Assert the diff show no value for the after
+      ansible.builtin.assert:
+        that:
+          - delete_user_check_mode is changed
+          - 'delete_user_check_mode.diff.before != {}'
+          - 'delete_user_check_mode.diff.after == {}'
+
+    # Delete user
+    - name: Delete User
+      amazon.aws.iam_user:
+        name: "{{ test_diff_user }}"
+        state: absent
+      diff: true
+      register: delete_user
+
+    - name: Assert the diff show no value for the after
+      ansible.builtin.assert:
+        that:
+          - delete_user is changed
+          - 'delete_user.diff.before != {}'
+          - 'delete_user.diff.after == {}'
+
+    # Delete user - idempotency/check mode
+    - name: Delete User - idempotency/check mode
+      amazon.aws.iam_user:
+        name: "{{ test_diff_user }}"
+        state: absent
+      diff: true
+      check_mode: true
+      register: delete_user_idempotent_check
+
+    - name: Assert the deletion idempotency reported no diff
+      ansible.builtin.assert:
+        that:
+          - delete_user_idempotent_check is not changed
+          - '"diff" not in delete_user_idempotent_check'
+
+    # Delete user - idempotency
+    - name: Delete User - idempotency
+      amazon.aws.iam_user:
+        name: "{{ test_diff_user }}"
+        state: absent
+      diff: true
+      check_mode: true
+      register: delete_user_idempotent
+
+    - name: Assert the deletion idempotency reported no diff
+      ansible.builtin.assert:
+        that:
+          - delete_user_idempotent is not changed
+          - '"diff" not in delete_user_idempotent_check'
+
+  always:
+    - name: Remove the user used by the diff tests
+      amazon.aws.iam_user:
+        name: "{{ test_diff_user }}"
+        state: absent
+      ignore_errors: true

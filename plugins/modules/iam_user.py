@@ -578,9 +578,7 @@ def create_or_update_user(connection: Any, module: AnsibleAWSModule, user: Optio
                 result["diff"] = {
                     "before": {},
                     "after": {
-                        "arn": "",
                         "create_date": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-                        "user_id": "",
                         "user_name": user_name,
                         "path": path,
                         "tags": tags,
