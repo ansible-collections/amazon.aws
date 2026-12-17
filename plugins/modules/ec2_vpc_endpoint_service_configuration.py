@@ -14,8 +14,8 @@ description:
     service, backed by one or more Network or Gateway Load Balancers, that consumers can connect
     to by creating interface or Gateway Load Balancer endpoints with the
     M(amazon.aws.ec2_vpc_endpoint) module.
-  - To accept or reject the resulting connection requests, use the
-    M(amazon.aws.ec2_vpc_endpoint_connection) module.
+  - When O(acceptance_required=true), the service provider must accept the resulting connection
+    requests before consumers can use the service.
   - To list existing service configurations, use the
     M(amazon.aws.ec2_vpc_endpoint_service_configuration_info) module.
   - AWS allocates the service ID and service name; there is no user-chosen unique name. As a
@@ -39,7 +39,7 @@ options:
   acceptance_required:
     description:
       - Whether requests to create an endpoint to the service must be accepted by the service
-        provider (see M(amazon.aws.ec2_vpc_endpoint_connection)).
+        provider.
       - Defaults to V(true) on the AWS side when a service configuration is created.
     type: bool
   network_load_balancer_arns:
@@ -84,7 +84,6 @@ author:
   - Ansible AWS Collection Contributors (@ansible-collections)
 seealso:
   - module: amazon.aws.ec2_vpc_endpoint_service_configuration_info
-  - module: amazon.aws.ec2_vpc_endpoint_connection
   - module: amazon.aws.ec2_vpc_endpoint
 extends_documentation_fragment:
   - amazon.aws.common.modules
