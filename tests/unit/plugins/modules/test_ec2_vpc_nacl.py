@@ -11,10 +11,56 @@ from ansible_collections.amazon.aws.plugins.modules import ec2_vpc_nacl
 
 EMPTY_STATE = {"ingress": [], "egress": [], "subnets": []}
 
-TCP_22 = [100, "tcp", "allow", "0.0.0.0/0", None, None, 22, 22]
-TCP_80 = [200, "tcp", "allow", "0.0.0.0/0", None, None, 80, 80]
-ALL_EGRESS = [100, "all", "allow", "0.0.0.0/0", None, None, 0, 65535]
-ICMP_RULE = [300, "icmp", "allow", "0.0.0.0/0", 0, 8, None, None]
+TCP_22 = {
+    "rule_num": 100,
+    "protocol": "tcp",
+    "rule_action": "allow",
+    "cidr": "0.0.0.0/0",
+    "icmp_type": None,
+    "icmp_code": None,
+    "port_from": 22,
+    "port_to": 22,
+}
+TCP_80 = {
+    "rule_num": 200,
+    "protocol": "tcp",
+    "rule_action": "allow",
+    "cidr": "0.0.0.0/0",
+    "icmp_type": None,
+    "icmp_code": None,
+    "port_from": 80,
+    "port_to": 80,
+}
+ALL_EGRESS = {
+    "rule_num": 100,
+    "protocol": "all",
+    "rule_action": "allow",
+    "cidr": "0.0.0.0/0",
+    "icmp_type": None,
+    "icmp_code": None,
+    "port_from": 0,
+    "port_to": 65535,
+}
+ICMP_RULE = {
+    "rule_num": 300,
+    "protocol": "icmp",
+    "rule_action": "allow",
+    "cidr": "0.0.0.0/0",
+    "icmp_type": 0,
+    "icmp_code": 8,
+    "port_from": None,
+    "port_to": None,
+}
+IPV6_TCP_80 = {
+    "rule_num": 205,
+    "protocol": "tcp",
+    "rule_action": "allow",
+    "cidr": "::/0",
+    "icmp_type": None,
+    "icmp_code": None,
+    "port_from": 80,
+    "port_to": 80,
+}
 
 
 class TestNormalizeDiff:
@@ -53,7 +99,7 @@ class TestNormalizeDiff:
         assert ec2_vpc_nacl.normalize_diff(buffer) == {"before": EMPTY_STATE, "after": EMPTY_STATE}
 
 
-class TestNaclEntryToList:
+class TestNaclEntryToDict:
     def test_tcp_rule_with_port_range(self):
         entry = {
             "RuleNumber": 100,
@@ -63,7 +109,7 @@ class TestNaclEntryToList:
             "CidrBlock": "0.0.0.0/0",
             "PortRange": {"From": 22, "To": 22},
         }
-        assert ec2_vpc_nacl.nacl_entry_to_list(entry) == TCP_22
+        assert ec2_vpc_nacl.nacl_entry_to_dict(entry) == TCP_22
 
     def test_all_protocol_gets_default_port_range(self):
         entry = {
@@ -73,7 +119,7 @@ class TestNaclEntryToList:
             "Egress": True,
             "CidrBlock": "0.0.0.0/0",
         }
-        assert ec2_vpc_nacl.nacl_entry_to_list(entry) == ALL_EGRESS
+        assert ec2_vpc_nacl.nacl_entry_to_dict(entry) == ALL_EGRESS
 
     def test_icmp_rule(self):
         entry = {
@@ -84,7 +130,7 @@ class TestNaclEntryToList:
             "CidrBlock": "0.0.0.0/0",
             "IcmpTypeCode": {"Type": 0, "Code": 8},
         }
-        assert ec2_vpc_nacl.nacl_entry_to_list(entry) == ICMP_RULE
+        assert ec2_vpc_nacl.nacl_entry_to_dict(entry) == ICMP_RULE
 
     def test_ipv6_cidr(self):
         entry = {
@@ -95,7 +141,7 @@ class TestNaclEntryToList:
             "Ipv6CidrBlock": "::/0",
             "PortRange": {"From": 80, "To": 80},
         }
-        assert ec2_vpc_nacl.nacl_entry_to_list(entry) == [205, "tcp", "allow", "::/0", None, None, 80, 80]
+        assert ec2_vpc_nacl.nacl_entry_to_dict(entry) == IPV6_TCP_80
 
 
 class TestSnapshotAndDesiredState:
