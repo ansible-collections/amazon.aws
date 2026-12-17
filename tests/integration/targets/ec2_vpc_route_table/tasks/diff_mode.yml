@@ -111,8 +111,11 @@
     - ansible.builtin.assert:
         that:
           - check_mode_result.changed
-          - check_mode_result.diff.after.routes | length == 1
-          - check_mode_result.diff.after.routes[0].destination_cidr_block == "0.0.0.0/0"
+          # IPv4 routes not in params are purged; IPv6 ::/0 is retained (ensure_routes skips
+          # routes without DestinationCidrBlock).
+          - check_mode_result.diff.after.routes | length == 2
+          - check_mode_result.diff.after.routes | selectattr('destination_cidr_block', 'defined') | list | length == 1
+          - check_mode_result.diff.after.routes | selectattr('destination_ipv6_cidr_block', 'defined') | list | length == 1
 
     - name: Purge routes (DIFF)
       amazon.aws.ec2_vpc_route_table:
@@ -130,6 +133,7 @@
         that:
           - result.changed
           - result.diff.after.routes == check_mode_result.diff.after.routes
+          - result.diff.after.routes | length == 2
 
     # ============================================================
 

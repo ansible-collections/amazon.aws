@@ -408,10 +408,17 @@ def desired_route_table_state(
     purge_routes = module.params.get("purge_routes", True)
 
     new_routes = [route for route in (route_to_diff_dict(spec) for spec in route_specs) if route]
+    new_dests = {_route_dest_key(route) for route in new_routes}
     if purge_routes:
-        routes = new_routes
+        # Mirror ensure_routes(): only IPv4 DestinationCidrBlock CreateRoute entries are purged.
+        # IPv6 / prefix-list routes lack DestinationCidrBlock and are left in place.
+        kept = [
+            route
+            for route in (before.get("routes") or [])
+            if not route.get("destination_cidr_block") and _route_dest_key(route) not in new_dests
+        ]
+        routes = kept + new_routes
     else:
-        new_dests = {_route_dest_key(route) for route in new_routes}
         kept = [route for route in (before.get("routes") or []) if _route_dest_key(route) not in new_dests]
         routes = kept + new_routes
 

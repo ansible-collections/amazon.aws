@@ -200,6 +200,27 @@ class TestSnapshotAndDesiredState:
         assert desired["gateway_id"] == "igw-abc123"
         assert desired["routes"] == []
 
+    def test_desired_state_purge_retains_ipv6_routes(self):
+        # ensure_routes only purges DestinationCidrBlock routes; IPv6 stays unless replaced.
+        module = MagicMock()
+        module.params = {
+            "purge_routes": True,
+            "subnets": None,
+            "gateway_id": None,
+        }
+        before = {
+            "routes": [IGW_DEFAULT_ROUTE, IGW_IPV6_ROUTE, TGW_ROUTE],
+            "subnets": [],
+            "gateway_id": None,
+        }
+        route_specs = [{"DestinationCidrBlock": "0.0.0.0/0", "GatewayId": "igw-abc123"}]
+
+        desired = ec2_vpc_route_table.desired_route_table_state(module, route_specs, [], before=before)
+        normalized = ec2_vpc_route_table.normalize_diff({"before": {}, "after": desired})["after"]
+
+        # Sorted by dest key: empty IPv4 cidr (IPv6 route) comes before 0.0.0.0/0
+        assert normalized["routes"] == [IGW_IPV6_ROUTE, IGW_DEFAULT_ROUTE]
+
     def test_desired_state_disassociates_gateway(self):
         module = MagicMock()
         module.params = {
