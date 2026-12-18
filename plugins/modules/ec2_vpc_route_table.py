@@ -878,7 +878,8 @@ def ensure_route_table_present(connection, module: AnsibleAWSModule) -> Dict[str
     # If no route table returned then create new route table
     if route_table is None:
         changed = True
-        if subnets is not None:
+        # Only resolve subnets here for check-mode diff; live runs resolve below at association time.
+        if module.check_mode and subnets is not None:
             associated_subnets = find_subnets(connection, module, vpc_id, subnets)
             associated_subnet_ids = [subnet["SubnetId"] for subnet in associated_subnets]
 
