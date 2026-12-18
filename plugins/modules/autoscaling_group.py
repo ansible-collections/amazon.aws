@@ -840,6 +840,7 @@ metrics_collection:
             sample: "1Minute"
 """
 
+import copy
 import time
 import typing
 
@@ -848,6 +849,7 @@ if typing.TYPE_CHECKING:
 
     from ansible_collections.amazon.aws.plugins.module_utils.botocore import ClientType
 
+from ansible.module_utils.common.dict_transformations import camel_dict_to_snake_dict
 from ansible.module_utils.common.dict_transformations import snake_dict_to_camel_dict
 from ansible.module_utils.common.text.converters import to_native
 
@@ -868,6 +870,33 @@ from ansible_collections.amazon.aws.plugins.module_utils.transformation import s
 from ansible_collections.amazon.aws.plugins.module_utils.waiter import custom_waiter_config
 
 backoff_params = {"retries": 10, "delay": 3, "backoff": 1.5}
+
+DIFF_REDACTED_VALUE = "VALUE_SPECIFIED_IN_NO_LOG_PARAMETER"
+
+# Configuration reported in the diff. Volatile properties (instances, instance counts, created_time, status...) are
+# deliberately left out so that idempotent runs have identical diffs. The launch configuration is only reported by
+# its name, and the launch template by its id, name and version: what they contain (including user_data) is managed
+# by other modules.
+_DIFF_SCALAR_PROPERTIES = (
+    "auto_scaling_group_name",
+    "launch_config_name",
+    "launch_template",
+    "min_size",
+    "max_size",
+    "desired_capacity",
+    "default_cooldown",
+    "health_check_type",
+    "health_check_grace_period",
+    "new_instances_protected_from_scale_in",
+    "max_instance_lifetime",
+    "placement_group",
+)
+# Unordered collections of strings
+_DIFF_SORTED_PROPERTIES = ("availability_zones", "load_balancer_names", "target_group_arns")
+_DIFF_SECRET_KEY_SUFFIXES = ("_password", "_secret", "_token", "_key_material")
+
+# Diff of the module, computed by main() before any change is made and added by _exit_json() to every result
+asg_diff: dict[str, Any] | None = None
 
 
 def _default_if_none(value: Any, default: Any) -> Any:
@@ -1689,6 +1718,227 @@ def build_create_only_params(
     return params
 
 
+def _redact_secrets_for_diff(value: Any) -> Any:
+    """Replace the value of any secret looking key so that it never ends up in the diff."""
+    if isinstance(value, dict):
+        redacted = {}
+        for key, item in value.items():
+            if key in ("user_data", "password") or str(key).endswith(_DIFF_SECRET_KEY_SUFFIXES):
+                redacted[key] = DIFF_REDACTED_VALUE
+            else:
+                redacted[key] = _redact_secrets_for_diff(item)
+        return redacted
+    if isinstance(value, list):
+        return [_redact_secrets_for_diff(item) for item in value]
+    return value
+
+
+def _diff_tags_view(tags: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
+    """Tags (snake_case, as returned by get_properties) sorted by key."""
+    return sorted(
+        (
+            {"key": tag["key"], "value": tag["value"], "propagate_at_launch": bool(tag.get("propagate_at_launch"))}
+            for tag in tags or []
+        ),
+        key=lambda tag: tag["key"],
+    )
+
+
+def _diff_metrics_view(metrics: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
+    return sorted(
+        ({"metric": m.get("metric"), "granularity": m.get("granularity")} for m in metrics or []),
+        key=lambda m: str(m["metric"]),
+    )
+
+
+def asg_diff_view(properties: dict[str, Any]) -> dict[str, Any]:
+    """
+    Reduced and deterministic view of an AutoScaling Group used for the diff.
+
+    Args:
+        properties: Properties of the group, as returned by transform_autoscaling_group
+
+    Returns:
+        dict: The configuration of the group, unordered collections are sorted
+    """
+    view = {key: properties[key] for key in _DIFF_SCALAR_PROPERTIES if key in properties}
+    for key in _DIFF_SORTED_PROPERTIES:
+        view[key] = sorted(properties.get(key) or [])
+    # The order of the termination policies is meaningful, they are evaluated in order
+    view["termination_policies"] = list(properties.get("termination_policies") or [])
+    view["vpc_zone_identifier"] = sorted(s for s in (properties.get("vpc_zone_identifier") or "").split(",") if s)
+    # The reason of a suspension contains a timestamp, only the names of the processes are reported
+    view["suspended_processes"] = sorted(p["process_name"] for p in properties.get("suspended_processes") or [])
+    view["metrics_collection"] = _diff_metrics_view(properties.get("metrics_collection"))
+    view["tags"] = _diff_tags_view(properties.get("tags"))
+    if properties.get("mixed_instances_policy_full"):
+        view["mixed_instances_policy"] = properties["mixed_instances_policy_full"]
+    return _redact_secrets_for_diff(view)
+
+
+def _merge_dicts(base: dict[str, Any], overlay: dict[str, Any]) -> dict[str, Any]:
+    merged = dict(base)
+    for key, value in overlay.items():
+        is_nested = isinstance(value, dict) and isinstance(merged.get(key), dict)
+        merged[key] = _merge_dicts(merged[key], value) if is_nested else value
+    return merged
+
+
+def _project_sizes(view: dict[str, Any]) -> None:
+    params = module.params
+    view["min_size"] = _default_if_none(params["min_size"], view.get("min_size"))
+    view["max_size"] = _default_if_none(params["max_size"], view.get("max_size"))
+    view["desired_capacity"] = _default_if_none(
+        params["desired_capacity"], _default_if_none(view.get("desired_capacity"), view["min_size"])
+    )
+    view["new_instances_protected_from_scale_in"] = _default_if_none(
+        params["protected_from_scale_in"], view.get("new_instances_protected_from_scale_in", False)
+    )
+
+
+def _project_settings(view: dict[str, Any], creating: bool) -> None:
+    params = module.params
+    view["health_check_type"] = params["health_check_type"]
+    view["health_check_grace_period"] = params["health_check_period"]
+    view["default_cooldown"] = params["default_cooldown"]
+    view["termination_policies"] = list(params["termination_policies"])
+    if params["max_instance_lifetime"] is not None:
+        view["max_instance_lifetime"] = params["max_instance_lifetime"]
+    if creating and params["placement_group"]:
+        view["placement_group"] = params["placement_group"]
+    for key, param in (("load_balancer_names", "load_balancers"), ("target_group_arns", "target_group_arns")):
+        if params[param] is not None:
+            view[key] = sorted(params[param])
+
+
+def _project_zones(view: dict[str, Any], creating: bool, ec2_connection: ClientType) -> None:
+    params = module.params
+    if params["vpc_zone_identifier"]:
+        view["vpc_zone_identifier"] = sorted(params["vpc_zone_identifier"])
+    if params["availability_zones"]:
+        view["availability_zones"] = sorted(params["availability_zones"])
+    elif creating and not params["vpc_zone_identifier"]:
+        # Same default as the creation of the group, all the zones of the region
+        zones = ec2_connection.describe_availability_zones()["AvailabilityZones"]
+        view["availability_zones"] = sorted(zone["ZoneName"] for zone in zones)
+
+
+def _project_tags(view: dict[str, Any], as_group: dict[str, Any] | None) -> None:
+    have_tags = (as_group or {}).get("Tags") or []
+    want_tags = build_asg_tags(module.params["tags"], module.params["name"])
+    tags_to_delete, tags_to_set = compare_asg_tags(have_tags, want_tags, module.params["purge_tags"])
+    deleted_keys = {tag["Key"] for tag in tags_to_delete}
+    final_tags = {tag["Key"]: tag for tag in have_tags if tag["Key"] not in deleted_keys}
+    final_tags.update({tag["Key"]: tag for tag in tags_to_set or []})
+    view["tags"] = _diff_tags_view([camel_dict_to_snake_dict(tag) for tag in final_tags.values()])
+
+
+def _project_metrics(view: dict[str, Any]) -> None:
+    params = module.params
+    metrics = {m["metric"]: m["granularity"] for m in view["metrics_collection"]}
+    desired = set(params["metrics_list"]) if params["metrics_collection"] else set()
+    # Same decisions as update_metrics_collection
+    if set(metrics) == desired:
+        return
+    if params["metrics_collection"]:
+        metrics.update({metric: params["metrics_granularity"] for metric in desired})
+    else:
+        metrics = {m: g for m, g in metrics.items() if m not in params["metrics_list"]}
+    view["metrics_collection"] = _diff_metrics_view([{"metric": m, "granularity": g} for m, g in metrics.items()])
+
+
+def _launch_template_diff_spec(ec2_connection: ClientType, launch_template: dict[str, Any]) -> dict[str, Any]:
+    """Launch template, as it is going to be reported by AWS once attached to the group."""
+    launch_templates = _describe_launch_templates(ec2_connection, launch_template)
+    if not launch_templates:
+        # The template does not exist (yet), report what was asked for
+        return scrub_none_parameters(launch_template)
+    template = launch_templates[0]
+    return {
+        "launch_template_id": template["LaunchTemplateId"],
+        "launch_template_name": template["LaunchTemplateName"],
+        "version": _default_if_none(launch_template["version"], str(template["LatestVersionNumber"])),
+    }
+
+
+def _project_launch(view: dict[str, Any], ec2_connection: ClientType) -> None:
+    launch_config_name = module.params["launch_config_name"]
+    launch_template = module.params["launch_template"]
+    mixed_instances_policy = module.params["mixed_instances_policy"]
+    if not launch_config_name and not launch_template:
+        return
+    existing_policy = view.pop("mixed_instances_policy", None) or {}
+    view.pop("launch_config_name", None)
+    view.pop("launch_template", None)
+    if launch_config_name:
+        view["launch_config_name"] = launch_config_name
+        return
+    spec = _launch_template_diff_spec(ec2_connection, launch_template)
+    if mixed_instances_policy:
+        # AWS reports the defaults of the options that are not set, they are kept when the group already exists
+        policy = camel_dict_to_snake_dict(_build_mixed_instances_policy(spec, mixed_instances_policy))
+        view["mixed_instances_policy"] = _merge_dicts(existing_policy, policy)
+    else:
+        view["launch_template"] = spec
+
+
+def project_asg_view(
+    as_group: dict[str, Any] | None, before: dict[str, Any] | None, ec2_connection: ClientType
+) -> dict[str, Any]:
+    """
+    Project the configuration of the group once the module has been applied, from the state of the group before any
+    change is done and the parameters of the module. Nothing is changed here, the result does not depend on
+    whether the module runs in check mode.
+
+    Args:
+        as_group: The existing group as returned by describe_auto_scaling_groups, None if it does not exist
+        before: asg_diff_view of the existing group, None if it does not exist
+        ec2_connection: EC2 connection for launch template and availability zones lookups
+
+    Returns:
+        dict: The projected configuration of the group
+    """
+    creating = before is None
+    view = copy.deepcopy(before) if before else {"auto_scaling_group_name": module.params["name"]}
+    for key in (*_DIFF_SORTED_PROPERTIES, "vpc_zone_identifier", "metrics_collection"):
+        view.setdefault(key, [])
+    _project_sizes(view)
+    _project_settings(view, creating)
+    _project_zones(view, creating, ec2_connection)
+    _project_tags(view, as_group)
+    _project_metrics(view)
+    view["suspended_processes"] = sorted(set(module.params["suspend_processes"]))
+    _project_launch(view, ec2_connection)
+    return _redact_secrets_for_diff(view)
+
+
+def build_asg_diff(connection: ClientType) -> dict[str, dict[str, Any]]:
+    """
+    Build the before/after of the group, from the state of the group before any change is done and the module
+    parameters. The same code is used in check mode and when the changes are applied.
+    """
+    as_groups = describe_autoscaling_groups(connection, module.params["name"])
+    as_group = as_groups[0] if as_groups else None
+    before = asg_diff_view(transform_autoscaling_group(as_group)) if as_group else None
+    after = None
+    if module.params["state"] != "absent":
+        after = project_asg_view(as_group, before, module.client("ec2"))
+    return {"before": {"auto_scaling_group": before}, "after": {"auto_scaling_group": after}}
+
+
+def _record_asg_diff(connection: ClientType) -> None:
+    """Compute the diff, once, before any change is made. It is None unless the module is run with --diff."""
+    global asg_diff
+    asg_diff = build_asg_diff(connection) if module._diff else None  # pylint: disable=protected-access
+
+
+def _exit_json(**kwargs: Any) -> None:
+    """Exit the module. Every exit of the module goes through here so that the diff is never missed."""
+    if asg_diff is not None:
+        kwargs["diff"] = asg_diff
+    module.exit_json(**kwargs)
+
+
 def _create_new_asg(connection: Any, group_name: str, ec2_connection: Any) -> tuple[bool, dict[str, Any]]:
     """
     Create a new AutoScaling Group.
@@ -1725,7 +1975,7 @@ def _create_new_asg(connection: Any, group_name: str, ec2_connection: Any) -> tu
     metrics_list = module.params.get("metrics_list")
 
     if module.check_mode:
-        module.exit_json(changed=True, msg="Would have created AutoScalingGroup if not in check_mode.")
+        _exit_json(changed=True, msg="Would have created AutoScalingGroup if not in check_mode.")
 
     if vpc_zone_identifier:
         vpc_zone_identifier = ",".join(vpc_zone_identifier)
@@ -1837,7 +2087,7 @@ def _update_existing_asg(
     metrics_list = module.params.get("metrics_list")
 
     if module.check_mode:
-        module.exit_json(changed=True, msg="Would have modified AutoScalingGroup if required if not in check_mode.")
+        _exit_json(changed=True, msg="Would have modified AutoScalingGroup if required if not in check_mode.")
 
     if vpc_zone_identifier:
         vpc_zone_identifier = ",".join(vpc_zone_identifier)
@@ -1918,8 +2168,6 @@ def _update_existing_asg(
             if initial_val != final_val:
                 differences[key] = {"initial": initial_val, "final": final_val}
         module.debug(f"ASG properties changed. Differences: {differences}")
-        # Add debug info to output for troubleshooting
-        asg_properties["_debug_property_changes"] = differences
 
     return changed, asg_properties
 
@@ -2010,7 +2258,7 @@ def delete_autoscaling_group(connection: ClientType) -> bool:
         return False
 
     if module.check_mode:
-        module.exit_json(changed=True, msg="Would have deleted AutoScalingGroup if not in check_mode.")
+        _exit_json(changed=True, msg="Would have deleted AutoScalingGroup if not in check_mode.")
 
     # Scale to zero and wait for instances to terminate if requested
     if wait_for_instances:
@@ -2715,12 +2963,13 @@ def main() -> None:
 
     try:
         exists = asg_exists(connection)
+        _record_asg_diff(connection)
 
         if state == "present":
             create_changed, asg_properties = create_autoscaling_group(connection)
         elif state == "absent":
             changed = delete_autoscaling_group(connection)
-            module.exit_json(changed=changed)
+            _exit_json(changed=changed)
 
         # Only replace instances if asg existed at start of call
         if (
@@ -2743,7 +2992,7 @@ def main() -> None:
     if create_changed or replace_changed or detach_changed:
         changed = True
 
-    module.exit_json(changed=changed, **asg_properties)
+    _exit_json(changed=changed, **asg_properties)
 
 
 if __name__ == "__main__":
