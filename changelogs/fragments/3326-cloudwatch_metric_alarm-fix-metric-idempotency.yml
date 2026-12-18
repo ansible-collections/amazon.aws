@@ -1,2 +1,0 @@
-bugfixes:
-  - cloudwatch_metric_alarm - Ensure module idempotency when multiple metrics are specified (https://github.com/ansible-collections/amazon.aws/pull/3326).
