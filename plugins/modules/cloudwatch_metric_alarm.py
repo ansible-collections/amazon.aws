@@ -481,7 +481,6 @@ def create_metric_alarm(connection, module, params):
             "StateTransitionedTimestamp",
             "AlarmArn",
             "AlarmConfigurationUpdatedTimestamp",
-            "Metrics",
         ]:
             alarm.pop(key, None)
         if alarm != params:
