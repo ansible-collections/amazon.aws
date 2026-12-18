@@ -450,6 +450,46 @@
           - ec2_instance_metric_alarm_metrics.metrics[0].metric_stat.unit == alarm_info_metrics.metric_alarms[0].metrics[0].metric_stat.unit
           - ec2_instance_metric_alarm_metrics.metrics[0].return_data == alarm_info_metrics.metric_alarms[0].metrics[0].return_data
 
+    - name: Create the same alarm again
+      amazon.aws.cloudwatch_metric_alarm:
+        state: present
+        name: "{{ alarm_full_name }}"
+        treat_missing_data: missing
+        comparison: LessThanOrEqualToThreshold
+        threshold: 5.0
+        datapoints_to_alarm: 2
+        evaluation_periods: 3
+        description: This will alarm when an instance's cpu usage average is lower than 5% for 10 of 15 minutes
+        metrics:
+          - id: cpu
+            metric_stat:
+              metric:
+                dimensions:
+                  - name: InstanceId
+                    value: "{{ ec2_instance_results.instances[0].instance_id }}"
+                metric_name: CPUUtilization
+                namespace: AWS/EC2
+              period: 300
+              stat: Average
+              unit: Percent
+            return_data: true
+      register: ec2_instance_metric_alarm_metrics_2
+
+    - name: Verify that no changes have been made
+      ansible.builtin.assert:
+        that:
+          - ec2_instance_metric_alarm_metrics_2 is not changed
+          - ec2_instance_metric_alarm_metrics_2.alarm_arn != ""
+          - ec2_instance_metric_alarm_metrics_2.metrics[0].metric_stat.stat == alarm_info_metrics.metric_alarms[0].metrics[0].metric_stat.stat
+          - ec2_instance_metric_alarm_metrics_2.metrics[0].metric_stat.metric.namespace == alarm_info_metrics.metric_alarms[0].metrics[0].metric_stat.metric.namespace
+          - ec2_instance_metric_alarm_metrics_2.metrics[0].metric_stat.metric.metric_name == alarm_info_metrics.metric_alarms[0].metrics[0].metric_stat.metric.metric_name
+          - ec2_instance_metric_alarm_metrics_2.metrics[0].metric_stat.metric.dimensions[0].name == alarm_info_metrics.metric_alarms[0].metrics[0].metric_stat.metric.dimensions[0].name
+          - ec2_instance_metric_alarm_metrics_2.metrics[0].metric_stat.metric.dimensions[0].value == alarm_info_metrics.metric_alarms[0].metrics[0].metric_stat.metric.dimensions[0].value
+          - ec2_instance_metric_alarm_metrics_2.metrics[0].id == alarm_info_metrics.metric_alarms[0].metrics[0].id
+          - ec2_instance_metric_alarm_metrics_2.metrics[0].metric_stat.period == alarm_info_metrics.metric_alarms[0].metrics[0].metric_stat.period
+          - ec2_instance_metric_alarm_metrics_2.metrics[0].metric_stat.unit == alarm_info_metrics.metric_alarms[0].metrics[0].metric_stat.unit
+          - ec2_instance_metric_alarm_metrics_2.metrics[0].return_data == alarm_info_metrics.metric_alarms[0].metrics[0].return_data
+
     - name: Try to remove the alarm
       amazon.aws.cloudwatch_metric_alarm:
         state: absent
