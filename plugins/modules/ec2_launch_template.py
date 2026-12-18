@@ -1152,6 +1152,7 @@ from ansible_collections.amazon.aws.plugins.module_utils.ec2 import modify_launc
 from ansible_collections.amazon.aws.plugins.module_utils.modules import AnsibleAWSModule
 from ansible_collections.amazon.aws.plugins.module_utils.tagging import boto3_tag_list_to_ansible_dict
 from ansible_collections.amazon.aws.plugins.module_utils.tagging import boto3_tag_specifications
+from ansible_collections.amazon.aws.plugins.module_utils.tagging import compare_aws_tags
 from ansible_collections.amazon.aws.plugins.module_utils.transformation import scrub_none_parameters
 
 
@@ -1246,12 +1247,211 @@ def validate_version_deletion(
     return [to_text(v) for v in launch_template_versions_to_delete], default_version_to_set
 
 
+DIFF_REDACTED_VALUE = "VALUE_SPECIFIED_IN_NO_LOG_PARAMETER"
+_DIFF_SECRET_KEY_SUFFIXES = ("_password", "_secret", "_token", "_key_material")
+
+
+def _redact_secrets_for_diff(value: Any) -> Any:
+    """Replace the value of any secret looking key so that it never ends up in the diff."""
+    if isinstance(value, dict):
+        redacted = {}
+        for key, item in value.items():
+            if key in ("user_data", "password") or str(key).endswith(_DIFF_SECRET_KEY_SUFFIXES):
+                redacted[key] = DIFF_REDACTED_VALUE
+            else:
+                redacted[key] = _redact_secrets_for_diff(item)
+        return redacted
+    if isinstance(value, list):
+        return [_redact_secrets_for_diff(item) for item in value]
+    return value
+
+
+def _sorted_by(items: Optional[List[Dict[str, Any]]], key: str) -> List[Dict[str, Any]]:
+    return sorted(items or [], key=lambda item: (item.get(key) is None, str(item.get(key))))
+
+
+def _normalize_network_interfaces_for_diff(network_interfaces: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    network_interfaces = _sorted_by(network_interfaces, "device_index")
+    for interface in network_interfaces:
+        if interface.get("groups"):
+            interface["groups"] = sorted(interface["groups"])
+    return network_interfaces
+
+
+def _normalize_tag_specifications_for_diff(tag_specifications: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    tag_specifications = _sorted_by(tag_specifications, "resource_type")
+    for tag_specification in tag_specifications:
+        tag_specification["tags"] = _sorted_by(tag_specification.get("tags"), "key")
+    return tag_specifications
+
+
+def _normalize_template_data_for_diff(launch_template_data: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """Snake case, sorted and redacted launch template data."""
+    data = camel_dict_to_snake_dict(normalize_boto3_result(launch_template_data or {}))
+    for key in ("security_group_ids", "security_groups"):
+        if data.get(key):
+            data[key] = sorted(data[key])
+    if "block_device_mappings" in data:
+        data["block_device_mappings"] = _sorted_by(data["block_device_mappings"], "device_name")
+    if "network_interfaces" in data:
+        data["network_interfaces"] = _normalize_network_interfaces_for_diff(data["network_interfaces"])
+    if "tag_specifications" in data:
+        data["tag_specifications"] = _normalize_tag_specifications_for_diff(data["tag_specifications"])
+    return _redact_secrets_for_diff(data)
+
+
+def _template_diff_view(
+    name: Optional[str],
+    launch_template_data: Optional[Dict[str, Any]],
+    version_description: Optional[str],
+    default_version: Optional[int],
+    latest_version: Optional[int],
+    tags: Optional[Dict[str, Any]],
+) -> Dict[str, Any]:
+    return {
+        "launch_template_name": name,
+        "default_version": default_version,
+        "latest_version": latest_version,
+        "version_description": version_description or "",
+        "launch_template_data": _normalize_template_data_for_diff(launch_template_data),
+        "tags": {k: to_text(v) for k, v in (tags or {}).items()},
+    }
+
+
+def _existing_template_diff_view(
+    existing: Dict[str, Any],
+    existing_versions: List[Dict[str, Any]],
+    default_version: Optional[int] = None,
+) -> Dict[str, Any]:
+    """View of an existing launch template, the data is the one of the most recent version."""
+    most_recent = sorted(existing_versions, key=lambda x: x["VersionNumber"])[-1] if existing_versions else {}
+    return _template_diff_view(
+        existing.get("LaunchTemplateName"),
+        most_recent.get("LaunchTemplateData"),
+        most_recent.get("VersionDescription"),
+        default_version if default_version is not None else existing.get("DefaultVersionNumber"),
+        most_recent.get("VersionNumber"),
+        boto3_tag_list_to_ansible_dict(existing.get("Tags") or []),
+    )
+
+
+def _source_version_data(
+    module: AnsibleAWSModule, existing_versions: List[Dict[str, Any]], most_recent: Dict[str, Any]
+) -> Dict[str, Any]:
+    """Data of the version a new version is based on, this is applied by AWS before the new data."""
+    source_version = module.params.get("source_version")
+    if source_version == "latest":
+        return most_recent["LaunchTemplateData"]
+    if source_version in (None, ""):
+        return {}
+    try:
+        version_number = int(source_version)
+    except ValueError:
+        return {}
+    return next((v["LaunchTemplateData"] for v in existing_versions if v["VersionNumber"] == version_number), {})
+
+
+def _projected_default_version(module: AnsibleAWSModule, current: int, latest: int) -> int:
+    default_version = module.params.get("default_version")
+    if default_version in (None, ""):
+        return current
+    if default_version == "latest":
+        return latest
+    try:
+        return int(default_version)
+    except ValueError:
+        return current
+
+
+def _projected_tags(module: AnsibleAWSModule, current_tags: Dict[str, Any]) -> Dict[str, Any]:
+    tags = module.params.get("tags")
+    if tags is None:
+        return current_tags
+    tags_to_set, tags_to_unset = compare_aws_tags(current_tags, tags, module.params["purge_tags"])
+    return {
+        **{k: v for k, v in current_tags.items() if k not in tags_to_unset},
+        **{k: to_text(v) for k, v in tags_to_set.items()},
+    }
+
+
+def build_present_diff(
+    module: AnsibleAWSModule,
+    existing: Optional[Dict[str, Any]],
+    existing_versions: List[Dict[str, Any]],
+    launch_template_data: Dict[str, Any],
+) -> Optional[Dict[str, Any]]:
+    """
+    Before/after of the launch template, built from the state before any change is done and from the module
+    parameters, so the diff is the same in check mode and when the changes are applied.
+    None is returned unless the module is run with --diff.
+    """
+    if not module._diff:  # pylint: disable=protected-access
+        return None
+    name = module.params.get("template_name")
+    description = module.params.get("version_description")
+    if not (existing or existing_versions):
+        after = _template_diff_view(name, launch_template_data, description, 1, 1, module.params.get("tags"))
+        return {"before": {"launch_template": None}, "after": {"launch_template": after}}
+
+    before = _existing_template_diff_view(existing, existing_versions)
+    most_recent = sorted(existing_versions, key=lambda x: x["VersionNumber"])[-1]
+    latest_version = most_recent["VersionNumber"]
+    data = most_recent["LaunchTemplateData"]
+    if not (launch_template_data == data and description == most_recent.get("VersionDescription", "")):
+        # A new version is created from the source version, the new data is applied on top of it
+        data = {**_source_version_data(module, existing_versions, most_recent), **launch_template_data}
+        latest_version = existing["LatestVersionNumber"] + 1
+    else:
+        description = most_recent.get("VersionDescription", "")
+
+    after = _template_diff_view(
+        existing.get("LaunchTemplateName"),
+        data,
+        description,
+        _projected_default_version(module, existing["DefaultVersionNumber"], latest_version),
+        latest_version,
+        _projected_tags(module, before["tags"]),
+    )
+    return {"before": {"launch_template": before}, "after": {"launch_template": after}}
+
+
+def build_absent_diff(
+    module: AnsibleAWSModule,
+    existing: Optional[Dict[str, Any]],
+    existing_versions: List[Dict[str, Any]],
+) -> Optional[Dict[str, Any]]:
+    """
+    Before/after of the launch template when it, or some of its versions, are deleted.
+    None is returned unless the module is run with --diff.
+    """
+    if not module._diff:  # pylint: disable=protected-access
+        return None
+    if not existing:
+        return {"before": {"launch_template": None}, "after": {"launch_template": None}}
+    before = _existing_template_diff_view(existing, existing_versions)
+    after = None
+    if module.params.get("versions_to_delete"):
+        # Only some versions are deleted, the launch template is kept
+        versions_to_delete, default_version = validate_version_deletion(
+            module, existing["LaunchTemplateId"], existing_versions
+        )
+        remaining = [v for v in existing_versions if to_text(v["VersionNumber"]) not in versions_to_delete]
+        after = _existing_template_diff_view(existing, remaining, default_version)
+    return {"before": {"launch_template": before}, "after": {"launch_template": after}}
+
+
+def diff_result(diff: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """Keyword arguments to add to the result of the module, nothing unless the module is run with --diff."""
+    return {} if diff is None else {"diff": diff}
+
+
 def ensure_absent(
     client, module: AnsibleAWSModule, existing: Optional[Dict[str, Any]], existing_versions: List[Dict[str, Any]]
 ) -> None:
     deleted_versions = []
     deleted_template = {}
     changed = False
+    diff = build_absent_diff(module, existing, existing_versions)
 
     if existing:
         launch_template_id = existing["LaunchTemplateId"]
@@ -1292,7 +1492,9 @@ def ensure_absent(
                 if "tags" in deleted_template:
                     deleted_template["tags"] = boto3_tag_list_to_ansible_dict(deleted_template.get("tags"))
 
-    module.exit_json(changed=changed, deleted_versions=deleted_versions, deleted_template=deleted_template)
+    module.exit_json(
+        changed=changed, deleted_versions=deleted_versions, deleted_template=deleted_template, **diff_result(diff)
+    )
 
 
 def add_launch_template_version(
@@ -1302,6 +1504,7 @@ def add_launch_template_version(
     launch_template_data: Dict[str, Any],
     existing_versions: List[Dict[str, Any]],
     most_recent_version_number: str,
+    diff: Optional[Dict[str, Any]] = None,
 ) -> int:
     source_version = module.params.get("source_version")
     version_description = module.params.get("version_description")
@@ -1327,7 +1530,9 @@ def add_launch_template_version(
         params.update({"SourceVersion": str(next_source_version["VersionNumber"])})
 
     if module.check_mode:
-        module.exit_json(changed=True, msg="Would have created launch template version if not in check mode.")
+        module.exit_json(
+            changed=True, msg="Would have created launch template version if not in check mode.", **diff_result(diff)
+        )
 
     # Create Launch template version
     launch_template_version = create_launch_template_version(
@@ -1414,11 +1619,15 @@ def ensure_present(
         launch_template_data["TagSpecifications"] = boto3_tag_specs
     launch_template_data = scrub_none_parameters(launch_template_data, descend_into_lists=True)
     changed = False
+    # Must be built before any change is applied
+    diff = build_present_diff(module, existing, existing_versions, launch_template_data)
 
     if not (existing or existing_versions):
         # Create Launch template
         if module.check_mode:
-            module.exit_json(changed=True, msg="Would have created launch template if not in check mode.")
+            module.exit_json(
+                changed=True, msg="Would have created launch template if not in check mode.", **diff_result(diff)
+            )
         create_launch_template(
             client,
             launch_template_name=template_name,
@@ -1445,6 +1654,7 @@ def ensure_present(
                 launch_template_data,
                 existing_versions,
                 str(most_recent["VersionNumber"]),
+                diff,
             )
 
         # Ensure default version
@@ -1461,7 +1671,7 @@ def ensure_present(
             purge_tags=module.params["purge_tags"],
         )
 
-    module.exit_json(changed=changed, **format_module_output(client, module))
+    module.exit_json(changed=changed, **format_module_output(client, module), **diff_result(diff))
 
 
 def main():

@@ -10,4 +10,5 @@
     - ansible.builtin.include_tasks: tagging.yml
     - ansible.builtin.include_tasks: iam_instance_role.yml
     - ansible.builtin.include_tasks: versions.yml
+    - ansible.builtin.include_tasks: diff_mode.yml
     - ansible.builtin.include_tasks: deletion.yml
