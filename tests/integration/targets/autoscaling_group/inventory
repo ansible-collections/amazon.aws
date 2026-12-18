@@ -2,6 +2,7 @@
 create_update_delete
 tag_operations
 instance_detach
+diff_mode
 
 [all:vars]
 ansible_connection=local

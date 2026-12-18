@@ -1,0 +1,369 @@
+---
+# The group is created with a desired capacity of 0 and without waiting for instances, so that the test is fast and
+# does not depend on the capacity of the region.
+- name: Test the diff mode of autoscaling_group
+  vars:
+    asg_diff_name: "{{ resource_prefix }}-asg-diff"
+    asg_diff_lc_name: "{{ resource_prefix }}-lc-diff"
+    asg_diff_secret: SUPER_SECRET_VALUE
+  module_defaults:
+    amazon.aws.autoscaling_group:
+      name: "{{ asg_diff_name }}"
+      launch_config_name: "{{ asg_diff_lc_name }}"
+      vpc_zone_identifier:
+        - "{{ testing_subnet.subnet.id }}"
+      min_size: 0
+      max_size: 1
+      desired_capacity: 0
+      wait_for_instances: false
+      tags:
+        - app: diff
+          propagate_at_launch: true
+        - env: diff
+          propagate_at_launch: false
+      suspend_processes:
+        - Launch
+        - AZRebalance
+      metrics_collection: true
+      metrics_list:
+        - GroupMinSize
+        - GroupMaxSize
+  block:
+    # ============================================================
+    - name: Create a launch configuration with user data containing a secret
+      community.aws.autoscaling_launch_config:
+        name: "{{ asg_diff_lc_name }}"
+        image_id: "{{ ec2_ami_id }}"
+        instance_type: t3.micro
+        security_groups: "{{ sg.group_id }}"
+        user_data: |
+          #cloud-config
+          runcmd:
+            - "echo {{ asg_diff_secret }}"
+      register: create_lc
+    - name: Ensure that the launch configuration is created
+      ansible.builtin.assert:
+        that:
+          - create_lc is changed
+
+    # ============================================================
+    # Create the group
+    - name: Create the AutoScalingGroup (CHECK MODE + DIFF)
+      amazon.aws.autoscaling_group:
+      register: check_mode_result
+      check_mode: true
+      diff: true
+
+    - name: Assert the diff in check mode describes the group to create
+      ansible.builtin.assert:
+        that:
+          - check_mode_result is changed
+          - check_mode_result.diff.before.auto_scaling_group is none
+          - check_mode_result.diff.after.auto_scaling_group.auto_scaling_group_name == asg_diff_name
+          - check_mode_result.diff.after.auto_scaling_group.launch_config_name == asg_diff_lc_name
+          - check_mode_result.diff.after.auto_scaling_group.min_size == 0
+          - check_mode_result.diff.after.auto_scaling_group.max_size == 1
+          - check_mode_result.diff.after.auto_scaling_group.desired_capacity == 0
+          - check_mode_result.diff.after.auto_scaling_group.vpc_zone_identifier == [testing_subnet.subnet.id]
+          - check_mode_result.diff.after.auto_scaling_group.suspended_processes == ['AZRebalance', 'Launch']
+          - check_mode_result.diff.after.auto_scaling_group.metrics_collection | map(attribute='metric') | list == ['GroupMaxSize', 'GroupMinSize']
+          - check_mode_result.diff.after.auto_scaling_group.tags == expected_tags
+      vars:
+        expected_tags:
+          - key: app
+            value: diff
+            propagate_at_launch: true
+          - key: env
+            value: diff
+            propagate_at_launch: false
+
+    - name: Get information about the AutoScalingGroup
+      amazon.aws.autoscaling_group_info:
+        name: "{{ asg_diff_name }}"
+      register: info_result
+    - name: Assert the group has not been created in check mode
+      ansible.builtin.assert:
+        that:
+          - info_result.results | length == 0
+
+    - name: Create the AutoScalingGroup without diff mode (CHECK MODE)
+      amazon.aws.autoscaling_group:
+      register: nodiff_check_mode_result
+      check_mode: true
+      diff: false
+
+    - name: Assert the diff is only returned in diff mode (check mode, create)
+      ansible.builtin.assert:
+        that:
+          - nodiff_check_mode_result is changed
+          - "'diff' not in nodiff_check_mode_result"
+
+    # The suspended processes, the tags and the metrics are in a different order than in the check mode
+    - name: Create the AutoScalingGroup (DIFF)
+      amazon.aws.autoscaling_group:
+        tags:
+          - env: diff
+            propagate_at_launch: false
+          - app: diff
+            propagate_at_launch: true
+        suspend_processes:
+          - AZRebalance
+          - Launch
+        metrics_list:
+          - GroupMaxSize
+          - GroupMinSize
+      register: result
+      diff: true
+
+    - name: Assert the diff of the new group matches the diff in check mode
+      ansible.builtin.assert:
+        that:
+          - result is changed
+          - result.diff.before.auto_scaling_group is none
+          - result.diff.after == check_mode_result.diff.after
+
+    - name: Assert secrets are not part of the diff
+      ansible.builtin.assert:
+        that:
+          - asg_diff_secret not in (result.diff | to_json)
+          - asg_diff_secret not in (check_mode_result.diff | to_json)
+
+    - name: Get information about the AutoScalingGroup
+      amazon.aws.autoscaling_group_info:
+        name: "{{ asg_diff_name }}"
+      register: info_result
+    - name: Assert the diff reflects the group
+      ansible.builtin.assert:
+        that:
+          - info_result.results | length == 1
+          - info_result.results.0.min_size == result.diff.after.auto_scaling_group.min_size
+          - info_result.results.0.max_size == result.diff.after.auto_scaling_group.max_size
+          - info_result.results.0.desired_capacity == result.diff.after.auto_scaling_group.desired_capacity
+          - info_result.results.0.launch_config_name == result.diff.after.auto_scaling_group.launch_config_name
+          - info_result.results.0.tags | map(attribute='key') | sort == result.diff.after.auto_scaling_group.tags | map(attribute='key') | list
+          - info_result.results.0.suspended_processes | map(attribute='process_name') | sort == result.diff.after.auto_scaling_group.suspended_processes
+
+    # ============================================================
+    # No change
+    - name: Run the module again (DIFF)
+      amazon.aws.autoscaling_group:
+      register: result
+      diff: true
+
+    - name: Assert there is no difference when nothing changes
+      ansible.builtin.assert:
+        that:
+          - result is not changed
+          - result.diff.before.auto_scaling_group is not none
+          - result.diff.before == result.diff.after
+
+    - name: Run the module again (CHECK MODE + DIFF)
+      amazon.aws.autoscaling_group:
+      register: result
+      check_mode: true
+      diff: true
+
+    - name: Assert the diff of the check mode is the same when nothing changes
+      ansible.builtin.assert:
+        that:
+          - result.diff.before.auto_scaling_group is not none
+          - result.diff.before == result.diff.after
+
+    - name: Run the module again without diff mode
+      amazon.aws.autoscaling_group:
+      register: nodiff_result
+      diff: false
+
+    - name: Assert the diff is only returned in diff mode (no change)
+      ansible.builtin.assert:
+        that:
+          - nodiff_result is not changed
+          - "'diff' not in nodiff_result"
+
+    # ============================================================
+    # Update a nested field, only max_size changes
+    - name: Update the maximum size (CHECK MODE + DIFF)
+      amazon.aws.autoscaling_group:
+        max_size: 2
+      register: check_mode_result
+      check_mode: true
+      diff: true
+
+    - name: Assert only the maximum size is modified in the diff
+      ansible.builtin.assert:
+        that:
+          - check_mode_result is changed
+          - check_mode_result.diff.before.auto_scaling_group.max_size == 1
+          - check_mode_result.diff.after.auto_scaling_group.max_size == 2
+          - "check_mode_result.diff.before.auto_scaling_group | combine({'max_size': 2}) == check_mode_result.diff.after.auto_scaling_group"
+
+    - name: Update the maximum size (DIFF)
+      amazon.aws.autoscaling_group:
+        max_size: 2
+      register: result
+      diff: true
+
+    - name: Assert the diff matches the diff in check mode
+      ansible.builtin.assert:
+        that:
+          - result is changed
+          - result.diff.before == check_mode_result.diff.before
+          - result.diff.after == check_mode_result.diff.after
+
+    - name: Get information about the AutoScalingGroup
+      amazon.aws.autoscaling_group_info:
+        name: "{{ asg_diff_name }}"
+      register: info_result
+    - name: Assert the diff reflects the group
+      ansible.builtin.assert:
+        that:
+          - info_result.results.0.max_size == 2
+          - info_result.results.0.max_size == result.diff.after.auto_scaling_group.max_size
+
+    # ============================================================
+    # Tags, the existing tags are purged
+    - name: Replace the tags (CHECK MODE + DIFF)
+      amazon.aws.autoscaling_group:
+        max_size: 2
+        tags:
+          - env: updated
+            propagate_at_launch: true
+          - team: diff
+            propagate_at_launch: false
+        purge_tags: true
+      register: check_mode_result
+      check_mode: true
+      diff: true
+
+    - name: Assert the tags are replaced in the diff
+      ansible.builtin.assert:
+        that:
+          - check_mode_result is changed
+          - check_mode_result.diff.before.auto_scaling_group.tags | map(attribute='key') | list == ['app', 'env']
+          - check_mode_result.diff.after.auto_scaling_group.tags == expected_tags
+          - "check_mode_result.diff.before.auto_scaling_group | combine({'tags': expected_tags}) == check_mode_result.diff.after.auto_scaling_group"
+      vars:
+        expected_tags:
+          - key: env
+            value: updated
+            propagate_at_launch: true
+          - key: team
+            value: diff
+            propagate_at_launch: false
+
+    # The tags are not in the same order than in the check mode
+    - name: Replace the tags (DIFF)
+      amazon.aws.autoscaling_group:
+        max_size: 2
+        tags:
+          - team: diff
+            propagate_at_launch: false
+          - env: updated
+            propagate_at_launch: true
+        purge_tags: true
+      register: result
+      diff: true
+
+    - name: Assert the diff matches the diff in check mode
+      ansible.builtin.assert:
+        that:
+          - result is changed
+          - result.diff.before == check_mode_result.diff.before
+          - result.diff.after == check_mode_result.diff.after
+
+    - name: Get information about the AutoScalingGroup
+      amazon.aws.autoscaling_group_info:
+        name: "{{ asg_diff_name }}"
+      register: info_result
+    - name: Assert the diff reflects the tags of the group
+      ansible.builtin.assert:
+        that:
+          - info_result.results.0.tags | map(attribute='key') | sort == result.diff.after.auto_scaling_group.tags | map(attribute='key') | list
+          - info_result.results.0.tags | selectattr('key', 'equalto', 'env') | map(attribute='value') | first == 'updated'
+
+    # ============================================================
+    # Delete the group
+    - name: Delete the AutoScalingGroup (CHECK MODE + DIFF)
+      amazon.aws.autoscaling_group:
+        state: absent
+      register: check_mode_result
+      check_mode: true
+      diff: true
+
+    - name: Assert the group is in the before diff only
+      ansible.builtin.assert:
+        that:
+          - check_mode_result is changed
+          - check_mode_result.diff.before.auto_scaling_group is not none
+          - check_mode_result.diff.before.auto_scaling_group.auto_scaling_group_name == asg_diff_name
+          - check_mode_result.diff.after.auto_scaling_group is none
+
+    - name: Delete the AutoScalingGroup without diff mode (CHECK MODE)
+      amazon.aws.autoscaling_group:
+        state: absent
+      register: nodiff_check_mode_result
+      check_mode: true
+      diff: false
+
+    - name: Assert the diff is only returned in diff mode (check mode, delete)
+      ansible.builtin.assert:
+        that:
+          - nodiff_check_mode_result is changed
+          - "'diff' not in nodiff_check_mode_result"
+
+    - name: Delete the AutoScalingGroup (DIFF)
+      amazon.aws.autoscaling_group:
+        state: absent
+      register: result
+      diff: true
+
+    - name: Assert the diff matches the diff in check mode
+      ansible.builtin.assert:
+        that:
+          - result is changed
+          - result.diff.before == check_mode_result.diff.before
+          - result.diff.after.auto_scaling_group is none
+          - not result.diff.after.auto_scaling_group
+
+    - name: Delete the AutoScalingGroup again (DIFF)
+      amazon.aws.autoscaling_group:
+        state: absent
+      register: result
+      diff: true
+
+    - name: Assert there is nothing to delete
+      ansible.builtin.assert:
+        that:
+          - result is not changed
+          - result.diff.before.auto_scaling_group is none
+          - result.diff.after.auto_scaling_group is none
+
+    - name: Delete the AutoScalingGroup again without diff mode
+      amazon.aws.autoscaling_group:
+        state: absent
+      register: nodiff_result
+      diff: false
+
+    - name: Assert the diff is only returned in diff mode (delete)
+      ansible.builtin.assert:
+        that:
+          - nodiff_result is not changed
+          - "'diff' not in nodiff_result"
+
+  always:
+    - name: Kill asg created in this test
+      amazon.aws.autoscaling_group:
+        name: "{{ asg_diff_name }}"
+        state: absent
+      register: removed
+      until: removed is not failed
+      ignore_errors: true
+      retries: 10
+    - name: Remove launch config created in this test
+      community.aws.autoscaling_launch_config:
+        name: "{{ asg_diff_lc_name }}"
+        state: absent
+      register: removed
+      until: removed is not failed
+      ignore_errors: true
+      retries: 10
