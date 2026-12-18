@@ -1,3 +1,3 @@
 ---
 minor_changes:
-  - ec2_launch_template - add support for ``--diff`` mode, returning the ``before`` and ``after`` state of the launch template data, tags and versions when ``--diff`` is set. ``user_data`` and other secrets are redacted from the diff (https://github.com/ansible-collections/amazon.aws/pull/NNNN).
+  - ec2_launch_template - add support for ``--diff`` mode, returning the ``before`` and ``after`` state of the launch template data, tags and versions when ``--diff`` is set. ``user_data`` and other secrets are redacted from the diff (https://github.com/ansible-collections/amazon.aws/pull/3328).
