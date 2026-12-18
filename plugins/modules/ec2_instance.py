@@ -1354,6 +1354,7 @@ from ansible_collections.amazon.aws.plugins.module_utils.modules import AnsibleA
 from ansible_collections.amazon.aws.plugins.module_utils.retries import AWSRetry
 from ansible_collections.amazon.aws.plugins.module_utils.tagging import boto3_tag_list_to_ansible_dict
 from ansible_collections.amazon.aws.plugins.module_utils.tagging import boto3_tag_specifications
+from ansible_collections.amazon.aws.plugins.module_utils.tagging import compare_aws_tags
 from ansible_collections.amazon.aws.plugins.module_utils.tower import tower_callback_script
 from ansible_collections.amazon.aws.plugins.module_utils.transformation import ansible_dict_to_boto3_filter_list
 
@@ -2305,6 +2306,272 @@ def pretty_instance(i):
     return instance
 
 
+DIFF_REDACTED_VALUE = "VALUE_SPECIFIED_IN_NO_LOG_PARAMETER"
+DIFF_PLACEHOLDER_INSTANCE_ID = "i-xxxxxxxxxxxxxxxxx"
+
+# Attributes of a described instance that are reported in the diff. Volatile attributes (launch time,
+# IP addresses, attachment timestamps...) are deliberately left out so that idempotent runs have identical diffs.
+_DIFF_INSTANCE_KEYS = (
+    "InstanceId",
+    "ImageId",
+    "InstanceType",
+    "KeyName",
+    "SubnetId",
+    "VpcId",
+    "EbsOptimized",
+    "SourceDestCheck",
+    "Placement",
+    "CpuOptions",
+    "MetadataOptions",
+    "HibernationOptions",
+)
+# Keys of the run_instances specification that are not part of the diff
+_DIFF_SPEC_EXCLUDED_KEYS = ("ClientToken", "MinCount", "MaxCount", "TagSpecifications", "UserData")
+_DIFF_SECRET_KEY_SUFFIXES = ("_password", "_secret", "_token", "_key_material")
+_DIFF_RUNNING_STATES = ("running", "started", "restarted", "rebooted")
+
+
+def _redact_secrets_for_diff(value: Any) -> Any:
+    """Replace the value of any secret looking key so that it never ends up in the diff."""
+    if isinstance(value, dict):
+        redacted = {}
+        for key, item in value.items():
+            if key in ("user_data", "password") or str(key).endswith(_DIFF_SECRET_KEY_SUFFIXES):
+                redacted[key] = DIFF_REDACTED_VALUE
+            else:
+                redacted[key] = _redact_secrets_for_diff(item)
+        return redacted
+    if isinstance(value, list):
+        return [_redact_secrets_for_diff(item) for item in value]
+    return value
+
+
+def _instance_diff_view(instance: Dict[str, Any]) -> Dict[str, Any]:
+    """Reduced and deterministic view of a described instance used for the diff."""
+    view = camel_dict_to_snake_dict(
+        {key: instance[key] for key in _DIFF_INSTANCE_KEYS if instance.get(key) is not None}
+    )
+    # The state of the metadata options is transitional (pending -> applied)
+    view.get("metadata_options", {}).pop("state", None)
+    view["state"] = (instance.get("State") or {}).get("Name")
+    view["security_groups"] = sorted(g["GroupId"] for g in instance.get("SecurityGroups") or [])
+    view["tags"] = boto3_tag_list_to_ansible_dict(instance.get("Tags") or [])
+    if instance.get("IamInstanceProfile", {}).get("Arn"):
+        view["iam_instance_profile"] = {"arn": instance["IamInstanceProfile"]["Arn"]}
+    view["block_device_mappings"] = sorted(
+        (
+            {
+                "device_name": mapping.get("DeviceName"),
+                "volume_id": (mapping.get("Ebs") or {}).get("VolumeId"),
+                "delete_on_termination": (mapping.get("Ebs") or {}).get("DeleteOnTermination"),
+            }
+            for mapping in instance.get("BlockDeviceMappings") or []
+        ),
+        key=lambda m: m["device_name"] or "",
+    )
+    view["network_interfaces"] = sorted(
+        (
+            {
+                "network_interface_id": eni.get("NetworkInterfaceId"),
+                "device_index": (eni.get("Attachment") or {}).get("DeviceIndex"),
+            }
+            for eni in instance.get("NetworkInterfaces") or []
+        ),
+        key=lambda e: (e["device_index"] is None, e["device_index"] or 0),
+    )
+    return _redact_secrets_for_diff(view)
+
+
+def _new_instance_diff_view(spec: Dict[str, Any], state: str, instance_id: str) -> Dict[str, Any]:
+    """View of an instance that is going to be created, built from the run_instances specification."""
+    view = camel_dict_to_snake_dict({k: v for k, v in spec.items() if k not in _DIFF_SPEC_EXCLUDED_KEYS})
+    view["instance_id"] = instance_id
+    view["state"] = "stopped" if state == "stopped" else "running"
+    tags = {}
+    for tag_specification in spec.get("TagSpecifications") or []:
+        if tag_specification.get("ResourceType") == "instance":
+            tags = boto3_tag_list_to_ansible_dict(tag_specification.get("Tags") or [])
+    view["tags"] = tags
+    if "UserData" in spec:
+        view["user_data"] = DIFF_REDACTED_VALUE
+    view["block_device_mappings"] = sorted(
+        view.get("block_device_mappings") or [], key=lambda m: str(m.get("device_name") or "")
+    )
+    view["network_interfaces"] = sorted(
+        view.get("network_interfaces") or [], key=lambda e: (e.get("device_index") is None, e.get("device_index") or 0)
+    )
+    for interface in view["network_interfaces"]:
+        if interface.get("groups"):
+            interface["groups"] = sorted(interface["groups"])
+    return _redact_secrets_for_diff(view)
+
+
+def _desired_tags(module: AnsibleAWSModule) -> Tuple[Optional[Dict[str, Any]], Optional[bool]]:
+    """Desired tags and purge_tags, the 'name' option is a tag. Mirrors the logic of handle_existing."""
+    tags = module.params.get("tags")
+    purge_tags = module.params.get("purge_tags")
+    name = module.params.get("name")
+    if name:
+        if tags is None:
+            purge_tags = False
+            tags = {}
+        tags = {**tags, "Name": name}
+    return tags, purge_tags
+
+
+def _apply_attribute_changes(view: Dict[str, Any], changes: List[Dict[str, Any]]) -> None:
+    for change in changes:
+        if "InstanceType" in change:
+            view["instance_type"] = change["InstanceType"]["Value"]
+        if "EbsOptimized" in change:
+            view["ebs_optimized"] = change["EbsOptimized"]["Value"]
+        if "SourceDestCheck" in change:
+            view["source_dest_check"] = change["SourceDestCheck"]["Value"]
+        if "Groups" in change:
+            view["security_groups"] = sorted(change["Groups"])
+
+
+def _apply_tags(module: AnsibleAWSModule, view: Dict[str, Any]) -> None:
+    tags, purge_tags = _desired_tags(module)
+    if tags is None:
+        return
+    tags_to_set, tags_to_unset = compare_aws_tags(view["tags"], tags, purge_tags)
+    view["tags"] = {
+        **{k: v for k, v in view["tags"].items() if k not in tags_to_unset},
+        **{k: to_native(v) for k, v in tags_to_set.items()},
+    }
+
+
+def _apply_metadata_options(module: AnsibleAWSModule, view: Dict[str, Any]) -> None:
+    metadata_options = module.params.get("metadata_options")
+    if metadata_options is None:
+        return
+    existing = view.get("metadata_options") or {}
+    # Only the options already reported by the instance can be modified
+    updates = {k: metadata_options[k] for k in set(existing) & set(metadata_options) if metadata_options[k] is not None}
+    view["metadata_options"] = {**existing, **updates}
+
+
+def _apply_instance_profile(module: AnsibleAWSModule, instance: Dict[str, Any], view: Dict[str, Any]) -> None:
+    profile = module.params.get("iam_instance_profile")
+    if not profile:
+        return
+    current = instance.get("IamInstanceProfile") or {}
+    if profile in (current.get("Name"), current.get("Arn")):
+        return
+    arn = determine_iam_arn_from_name(module.client("iam"), profile)
+    if arn != current.get("Arn"):
+        view["iam_instance_profile"] = {"arn": arn}
+
+
+def _apply_network_attachments(module: AnsibleAWSModule, view: Dict[str, Any]) -> None:
+    interfaces = module.params.get("network_interfaces_ids") or (module.params.get("network") or {}).get("interfaces")
+    attached = {eni["network_interface_id"] for eni in view["network_interfaces"]}
+    for idx, eni in enumerate(interfaces or []):
+        eni_id, device_index = (eni.get("id"), eni.get("device_index") or idx) if isinstance(eni, dict) else (eni, idx)
+        if eni_id not in attached:
+            view["network_interfaces"].append({"network_interface_id": eni_id, "device_index": device_index})
+    view["network_interfaces"].sort(key=lambda e: (e["device_index"] is None, e["device_index"] or 0))
+
+
+def _final_instance_state(state: str, changes: List[Dict[str, Any]]) -> Optional[str]:
+    """State of an existing instance once the module has been applied, None when it is left as is."""
+    if state in _DIFF_RUNNING_STATES:
+        return "running"
+    if state == "stopped":
+        return "stopped"
+    if state == "present" and any("InstanceType" in change for change in changes):
+        # The instance is stopped to modify its type and started again afterwards
+        return "running"
+    return None
+
+
+def _project_existing_instance(
+    module: AnsibleAWSModule, instance: Dict[str, Any], state: str, changes: List[Dict[str, Any]]
+) -> Dict[str, Any]:
+    """
+    Project the state of an existing instance once the module has been applied. No changes are done here, this
+    is used to build the diff, and gives the same result in check mode and when the changes are applied.
+    """
+    view = _instance_diff_view(instance)
+    _apply_attribute_changes(view, changes)
+    _apply_tags(module, view)
+    _apply_metadata_options(module, view)
+    _apply_instance_profile(module, instance, view)
+    _apply_network_attachments(module, view)
+    view["state"] = _final_instance_state(state, changes) or view["state"]
+    return _redact_secrets_for_diff(view)
+
+
+def _plan_instances(module: AnsibleAWSModule, existing_matches: List[Dict[str, Any]]) -> Tuple[List, bool, int]:
+    """
+    Mirrors the decisions taken by main() to find out which of the existing instances are kept, whether they are
+    updated, and how many new instances are created.
+    """
+    exact_count = module.params.get("exact_count")
+    if exact_count:
+        current_count = len(existing_matches)
+        if current_count > exact_count:
+            # The oldest instances are terminated
+            oldest_first = sorted(existing_matches, key=lambda inst: inst["LaunchTime"])
+            return oldest_first[current_count - exact_count :], True, 0
+        return list(existing_matches), True, max(exact_count - current_count, 0)
+    if not existing_matches or module.params.get("count"):
+        return list(existing_matches), False, module.params.get("count") or 1
+    return list(existing_matches), True, 0
+
+
+def build_instance_diff(
+    client, module: AnsibleAWSModule, state: str, existing_matches: List[Dict[str, Any]]
+) -> Dict[str, Dict[str, List[Dict[str, Any]]]]:
+    """
+    Build the before/after of the instances, from the state of the instances before any change is done and the
+    module parameters. The same code is used in check mode and when the changes are applied.
+    """
+    before = sorted((_instance_diff_view(i) for i in existing_matches), key=lambda v: v["instance_id"])
+    if state in ("terminated", "absent"):
+        return dict(before=dict(instances=before), after=dict(instances=[]))
+
+    survivors, update_existing, new_instances = _plan_instances(module, existing_matches)
+
+    after = []
+    for instance in sorted(survivors, key=lambda i: i["InstanceId"]):
+        if update_existing:
+            changes = diff_instance_and_params(client, module, instance)
+            after.append(_project_existing_instance(module, instance, state, changes))
+        else:
+            after.append(_instance_diff_view(instance))
+
+    if new_instances:
+        current_count = len(existing_matches) if module.params.get("exact_count") else None
+        spec = build_run_instance_spec(client, module, current_count)
+        # Each instance gets its own view, the placeholder id is replaced once the instances are created
+        after.extend(
+            _new_instance_diff_view(spec, state, DIFF_PLACEHOLDER_INSTANCE_ID) for index in range(spec["MaxCount"])
+        )
+
+    return dict(before=dict(instances=before), after=dict(instances=after))
+
+
+def add_diff_to_result(module: AnsibleAWSModule, result: Dict[str, Any], diff: Optional[Dict[str, Any]]) -> None:
+    """Add the diff to the result of the module, diff is None unless the module has been run with --diff."""
+    if diff is None:
+        return
+    if not module.check_mode:
+        set_new_instance_ids(diff, result.get("instance_ids") or [])
+    result["diff"] = diff
+
+
+def set_new_instance_ids(diff: Dict[str, Any], instance_ids: List[str]) -> None:
+    """Replace the placeholders of the instances that have been created by their real id."""
+    known_ids = {i["instance_id"] for i in diff["before"]["instances"]}
+    new_ids = [i for i in instance_ids if i not in known_ids]
+    placeholders = [i for i in diff["after"]["instances"] if i["instance_id"] == DIFF_PLACEHOLDER_INSTANCE_ID]
+    if len(new_ids) == len(placeholders):
+        for instance, instance_id in zip(placeholders, new_ids):
+            instance["instance_id"] = instance_id
+
+
 def modify_instance_type(
     client,
     module: AnsibleAWSModule,
@@ -2831,6 +3098,13 @@ def main():
         if filters:
             existing_matches = find_instances(client, module, filters=filters)
 
+        # Must be built before any change is applied
+        diff = (
+            build_instance_diff(client, module, state, existing_matches)
+            if module._diff  # pylint: disable=protected-access
+            else None
+        )
+
         if state in ("terminated", "absent"):
             if existing_matches:
                 result = ensure_instance_state(client, module, state, filters)
@@ -2852,6 +3126,8 @@ def main():
         if e.exception:
             module.fail_json_aws(e.exception, msg=e.message)
         module.fail_json(msg=e.message)
+
+    add_diff_to_result(module, result, diff)
 
     module.exit_json(**result)
 

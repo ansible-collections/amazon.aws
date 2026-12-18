@@ -1,0 +1,9 @@
+---
+# defaults file for ec2_instance_diff_mode
+ec2_instance_type: t3a.micro
+ec2_instance_tag_testid: "{{ resource_prefix }}-instance-diff-mode"
+ec2_instance_diff_name: "{{ resource_prefix }}-diff-mode"
+ec2_instance_diff_secret: SUPER_SECRET_VALUE
+ec2_instance_diff_user_data: |
+  #!/bin/bash
+  export DB_PASSWORD={{ ec2_instance_diff_secret }}
