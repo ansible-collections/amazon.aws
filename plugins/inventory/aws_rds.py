@@ -219,7 +219,8 @@ def _describe_db_clusters(connection, filters):
     :param filters: List of filters to apply to the describe operation
     :return: Dictionary containing DB clusters
     """
-    return connection.describe_db_clusters(Filters=filters)
+    paginator = connection.get_paginator("describe_db_clusters")
+    return paginator.paginate(Filters=filters).build_full_result()
 
 
 class InventoryModule(AWSInventoryBase):
