@@ -20,10 +20,11 @@ options:
   instance_ids:
     description:
       - If you specify one or more instance IDs, only instances that have the specified IDs are returned.
+      - When O(state=absent) or O(state=terminated) and an empty list is passed, no instances are matched
+        and no instances are terminated.
       - Mutually exclusive with O(exact_count).
     type: list
     elements: str
-    default: []
   state:
     description:
       - Goal state for the instances.
@@ -2728,7 +2729,7 @@ def main():
         termination_protection=dict(type="bool"),
         hibernation_options=dict(type="bool", default=False),
         detailed_monitoring=dict(type="bool"),
-        instance_ids=dict(default=[], type="list", elements="str"),
+        instance_ids=dict(type="list", elements="str"),
         network=dict(default=None, type="dict"),
         volumes=dict(default=None, type="list", elements="dict"),
         metadata_options=dict(
@@ -2824,7 +2825,12 @@ def main():
 
     filters = module.params.get("filters")
     if filters is None:
-        filters = build_filters(client, module)
+        if state in ("terminated", "absent") and module.params.get("instance_ids") == []:
+            # An explicitly empty list of instance IDs selects no instances. Falling back to the
+            # default network filters here would terminate unrelated instances.
+            filters = {}
+        else:
+            filters = build_filters(client, module)
 
     try:
         existing_matches = []
