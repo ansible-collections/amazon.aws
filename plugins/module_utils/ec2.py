@@ -618,7 +618,7 @@ class EC2VpcEndpointServiceConfigurationErrorHandler(AWSErrorHandler):
 
     @classmethod
     def _is_missing(cls):
-        return is_boto3_error_code(["InvalidVpcEndpointService.NotFound", "InvalidServiceId.NotFound"])
+        return is_boto3_error_code(["InvalidVpcEndpointService.NotFound", "InvalidVpcEndpointServiceId.NotFound"])
 
 
 @EC2VpcEndpointServiceConfigurationErrorHandler.list_error_handler("describe vpc endpoint service configurations", [])
