@@ -1,0 +1,2 @@
+bugfixes:
+  - module_utils.policy - ``compare_policies()`` now treats an account ID and the matching ``:root`` ARN as equal in the ``aws-cn``, ``aws-us-gov`` and other non-default partitions, as it already did for ``aws``. Previously policies using these principals were reported as changed on every run.
