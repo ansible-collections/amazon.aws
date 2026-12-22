@@ -13,7 +13,6 @@ from .botocore import is_boto3_error_code
 from .errors import AWSErrorHandler
 from .exceptions import AnsibleAWSError
 from .retries import AWSRetry
-from .transformation import scrub_none_parameters
 
 # First botocore release with tagging support for the s3vectors client.
 MINIMUM_BOTOCORE_VERSION = "1.42.1"

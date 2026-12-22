@@ -275,7 +275,7 @@ def _ensure_tags(client, module: AnsibleAWSModule, arn: str, name: str) -> Tuple
 def _delete_bucket(client, module: AnsibleAWSModule, name: str) -> str:
     if module.check_mode:
         return f"Check mode: would have deleted S3 vector bucket {name}."
-    delete_vector_bucket(client, name):
+    delete_vector_bucket(client, name)
     return f"S3 vector bucket {name} deleted."
 
 
