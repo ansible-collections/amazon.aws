@@ -44,6 +44,7 @@
     - ansible.builtin.include_tasks: users.yml
     - ansible.builtin.include_tasks: path.yml
     - ansible.builtin.include_tasks: policy_update.yml
+    - ansible.builtin.include_tasks: diff_mode.yml
     - ansible.builtin.include_tasks: deletion.yml
   always:
     - name: Remove group
