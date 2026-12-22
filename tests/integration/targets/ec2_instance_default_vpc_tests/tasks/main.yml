@@ -47,6 +47,30 @@
           - presented_instance_fact.instances | length > 0
           - checkmode_instance_fact.instances | length == 0
 
+    - name: Ensure empty instance_ids with state=absent is a no-op
+      amazon.aws.ec2_instance:
+        state: absent
+        instance_ids: []
+      register: empty_ids_result
+
+    - name: Confirm that no instances were terminated
+      ansible.builtin.assert:
+        that:
+          - empty_ids_result is not changed
+          - empty_ids_result.msg == 'No matching instances found'
+
+    - name: Confirm the instance still exists
+      amazon.aws.ec2_instance_info:
+        filters:
+          tag:Name: "{{ resource_prefix }}-test-default-vpc"
+          instance-state-name: ["pending", "running"]
+      register: surviving_instance_fact
+
+    - name: Confirm the instance is still pending or running
+      ansible.builtin.assert:
+        that:
+          - surviving_instance_fact.instances | length > 0
+
     - name: Terminate instances
       amazon.aws.ec2_instance:
         state: absent
