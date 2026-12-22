@@ -119,6 +119,16 @@
           - "'Check mode: would have updated tags of S3 vector bucket' in tags_check.msg"
           - "tags_check.vector_bucket.tags == {'Environment': 'integration', 'Owner': 'ansible'}"
 
+    - name: Get vector bucket after tags check mode
+      amazon.aws.s3_vector_bucket_info:
+        vector_bucket_name: "{{ vector_bucket_name }}"
+      register: info_tags_check
+
+    - name: Assert check mode did not change tags on AWS
+      ansible.builtin.assert:
+        that:
+          - "info_tags_check.vector_buckets[0].tags == {'Environment': 'integration', 'Owner': 'ansible'}"
+
     - name: Update tags with purge
       amazon.aws.s3_vector_bucket:
         vector_bucket_name: "{{ vector_bucket_name }}"
@@ -133,6 +143,16 @@
           - "'tags updated' in tags_update.msg"
           - "tags_update.vector_bucket.tags == {'Environment': 'updated'}"
 
+    - name: Get vector bucket after updating tags
+      amazon.aws.s3_vector_bucket_info:
+        vector_bucket_name: "{{ vector_bucket_name }}"
+      register: info_tags_update
+
+    - name: Assert the updated tags are set on AWS
+      ansible.builtin.assert:
+        that:
+          - "info_tags_update.vector_buckets[0].tags == {'Environment': 'updated'}"
+
     - name: Update tags with purge (idempotent)
       amazon.aws.s3_vector_bucket:
         vector_bucket_name: "{{ vector_bucket_name }}"
@@ -145,6 +165,20 @@
         that:
           - tags_again is not changed
           - "'already up to date' in tags_again.msg"
+
+    - name: Update tags with purge (idempotent, check mode)
+      amazon.aws.s3_vector_bucket:
+        vector_bucket_name: "{{ vector_bucket_name }}"
+        tags:
+          Environment: updated
+      check_mode: true
+      register: tags_again_check
+
+    - name: Assert tags idempotent in check mode
+      ansible.builtin.assert:
+        that:
+          - tags_again_check is not changed
+          - "'already up to date' in tags_again_check.msg"
 
     - name: Add a tag without purging (check mode)
       amazon.aws.s3_vector_bucket:
@@ -177,6 +211,16 @@
           - "'tags updated' in tags_add.msg"
           - "tags_add.vector_bucket.tags == {'Environment': 'updated', 'Team': 'ml'}"
 
+    - name: Get vector bucket after adding a tag
+      amazon.aws.s3_vector_bucket_info:
+        vector_bucket_name: "{{ vector_bucket_name }}"
+      register: info_tags_add
+
+    - name: Assert the added tag is set on AWS
+      ansible.builtin.assert:
+        that:
+          - "info_tags_add.vector_buckets[0].tags == {'Environment': 'updated', 'Team': 'ml'}"
+
     - name: Add a tag without purging (idempotent)
       amazon.aws.s3_vector_bucket:
         vector_bucket_name: "{{ vector_bucket_name }}"
@@ -191,6 +235,21 @@
           - tags_add_again is not changed
           - "'already up to date' in tags_add_again.msg"
           - "tags_add_again.vector_bucket.tags == {'Environment': 'updated', 'Team': 'ml'}"
+
+    - name: Add a tag without purging (idempotent, check mode)
+      amazon.aws.s3_vector_bucket:
+        vector_bucket_name: "{{ vector_bucket_name }}"
+        tags:
+          Team: ml
+        purge_tags: false
+      check_mode: true
+      register: tags_add_again_check
+
+    - name: Assert non-purging tag update idempotent in check mode
+      ansible.builtin.assert:
+        that:
+          - tags_add_again_check is not changed
+          - "'already up to date' in tags_add_again_check.msg"
 
     # -------------------------------------------------------
     # FAILURE PATHS
