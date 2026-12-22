@@ -64,6 +64,7 @@ class ProcessManager:
         self._poller = _create_polling_obj(self._stdout)
         self._has_timeout = False
         self._stderr_accumulator = ""
+        self._stdout_buffer = b""
 
     def stdin_write(self, command: bytes | str) -> None:
         if isinstance(command, str):
@@ -78,9 +79,22 @@ class ProcessManager:
         return to_text(self._stdout.read(size), encoding="utf-8", errors="surrogate_or_strict")
 
     def stdout_readline(self) -> str:
-        self.verbosity_display(5, "stdout_readline: About to call readline()")
-        result = self._stdout.readline()
-        self.verbosity_display(5, f"stdout_readline: readline() returned {len(result)} bytes")
+        """Read a line from stdout, to be called after poll_stdout() has returned True.
+
+        The remote side can send text without a newline, for example a prompt. This method does not
+        wait for the newline, so that poll() gets the chance to check the timeout.
+
+        :returns: The line, or an empty string when the line is not complete yet.
+        """
+        if b"\n" not in self._stdout_buffer:
+            self.verbosity_display(5, "stdout_readline: About to call read()")
+            data = self._stdout.read(4096)
+            self.verbosity_display(5, f"stdout_readline: read() returned {len(data)} bytes")
+            self._stdout_buffer += data
+            if data and b"\n" not in data:
+                return ""
+        line, newline, self._stdout_buffer = self._stdout_buffer.partition(b"\n")
+        result = line + newline
         # DEBUG: Level 6 for long-term debugging of encoding issues
         self.verbosity_display(6, f"stdout_readline: Raw bytes: {result[:200]}")
         # Decode as UTF-8 with surrogate escapes to handle any encoding issues
@@ -124,7 +138,7 @@ class ProcessManager:
 
     def poll_stdout(self, length: int = 1000) -> bool:
         self.verbosity_display(5, f"poll_stdout: About to poll with {length}ms timeout")
-        result = bool(self._poller.poll(length))
+        result = b"\n" in self._stdout_buffer or bool(self._poller.poll(length))
         self.verbosity_display(5, f"poll_stdout({length}ms) -> {result}")
         return result
 
@@ -267,7 +281,7 @@ class ProcessManager:
         For callable matches (e.g. regex), tries matching on both raw and ANSI-filtered
         stdout to handle cases where terminal control codes might interfere with matching.
 
-        Uses readline() to avoid consuming additional output beyond the matched line,
+        Uses stdout_readline() to avoid consuming additional output beyond the matched line,
         preventing race conditions where both start and end markers are read together.
 
         :param label: Label for logging purposes.
