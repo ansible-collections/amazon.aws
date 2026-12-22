@@ -7,7 +7,7 @@ DOCUMENTATION = r"""
 ---
 module: s3_vector_bucket_info
 short_description: Gather information about Amazon S3 Vectors vector buckets
-version_added: 13.0.0
+version_added: 12.3.0
 author:
     - Peter Grlica (@petergrlica)
 description:
@@ -48,7 +48,6 @@ seealso:
 extends_documentation_fragment:
     - amazon.aws.common.modules
     - amazon.aws.region.modules
-    - amazon.aws.boto3
 """
 
 
@@ -97,9 +96,11 @@ vector_buckets:
             returned: always
             sample: "2025-10-01T15:36:41.199376+00:00"
         encryption_configuration:
-            description: The server-side encryption configuration of the vector bucket.
+            description:
+                - The server-side encryption configuration of the vector bucket.
+                - Omitted when the API does not return an encryption configuration.
             type: dict
-            returned: always
+            returned: when the API returns it
             sample: {"sse_type": "aws:kms", "kms_key_arn": "arn:aws:kms:us-east-1:123456789012:key/1234abcd-12ab-34cd-56ef-1234567890ab"}
             contains:
                 sse_type:

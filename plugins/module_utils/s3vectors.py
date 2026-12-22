@@ -40,7 +40,7 @@ def get_vector_bucket(client, name: str) -> Optional[Dict[str, Any]]:
 @S3VectorsErrorHandler.list_error_handler("list vector buckets", [])
 @AWSRetry.jittered_backoff()
 def list_vector_buckets(client, prefix: Optional[str] = None) -> List[Dict[str, Any]]:
-    params = scrub_none_parameters({"prefix": prefix})
+    params = {} if prefix is None else {"prefix": prefix}
     paginator = client.get_paginator("list_vector_buckets")
     return paginator.paginate(**params).build_full_result()["vectorBuckets"]
 
@@ -57,14 +57,13 @@ def create_vector_bucket(client, name: str, **params: Any) -> Dict[str, Any]:
 
 
 @S3VectorsErrorHandler.deletion_error_handler("delete vector bucket {name}")
-def delete_vector_bucket(client, name: str) -> bool:
+def delete_vector_bucket(client, name: str) -> None:
     try:
         client.delete_vector_bucket(vectorBucketName=name)
     except is_boto3_error_code("ConflictException") as e:
         raise AnsibleS3VectorsError(
             message=f"Failed to delete vector bucket {name}; delete all its indexes first.", exception=e
         ) from e
-    return True
 
 
 @S3VectorsErrorHandler.common_error_handler("tag vector bucket {arn}")
