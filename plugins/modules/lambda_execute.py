@@ -68,9 +68,9 @@ options:
     type: str
   payload:
     description:
-      - A dictionary in any form to be provided as input to the Lambda function.
+      - A dictionary or a list to be provided as input to the Lambda function.
     default: {}
-    type: dict
+    type: raw
 """
 
 EXAMPLES = r"""
@@ -139,6 +139,8 @@ try:
 except ImportError:
     pass  # Handled by AnsibleAWSModule
 
+from ansible.module_utils.common.validation import check_type_dict
+
 from ansible_collections.amazon.aws.plugins.module_utils.botocore import is_boto3_error_code
 from ansible_collections.amazon.aws.plugins.module_utils.modules import AnsibleAWSModule
 from ansible_collections.amazon.aws.plugins.module_utils.retries import AWSRetry
@@ -152,7 +154,7 @@ def main():
         tail_log=dict(default=False, type="bool"),
         dry_run=dict(default=False, type="bool"),
         version_qualifier=dict(),
-        payload=dict(default={}, type="dict"),
+        payload=dict(default={}, type="raw"),
     )
     module = AnsibleAWSModule(
         argument_spec=argument_spec,
@@ -170,6 +172,11 @@ def main():
     tail_log = module.params.get("tail_log")
     version_qualifier = module.params.get("version_qualifier")
     payload = module.params.get("payload")
+    if payload is not None and not isinstance(payload, (dict, list)):
+        try:
+            payload = check_type_dict(payload)
+        except TypeError as e:
+            module.fail_json(msg=f"payload must be a dictionary or a list: {e}")
 
     try:
         client = module.client("lambda", retry_decorator=AWSRetry.jittered_backoff())

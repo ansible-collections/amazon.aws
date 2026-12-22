@@ -1,0 +1,3 @@
+---
+bugfixes:
+  - lambda_execute - accept a list as ``payload``. Previously the option only accepted a dictionary, so Lambda functions expecting a JSON array could not be invoked (https://github.com/ansible-collections/amazon.aws/issues/1082).
