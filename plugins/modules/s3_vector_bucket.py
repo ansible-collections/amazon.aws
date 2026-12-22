@@ -272,12 +272,11 @@ def _ensure_tags(client, module: AnsibleAWSModule, arn: str, name: str) -> Tuple
     return True, f"S3 vector bucket {name} tags updated."
 
 
-def _delete_bucket(client, module: AnsibleAWSModule, name: str) -> Tuple[bool, str]:
+def _delete_bucket(client, module: AnsibleAWSModule, name: str) -> str:
     if module.check_mode:
-        return True, f"Check mode: would have deleted S3 vector bucket {name}."
-    if not delete_vector_bucket(client, name):
-        return False, f"S3 vector bucket {name} does not exist."
-    return True, f"S3 vector bucket {name} deleted."
+        return f"Check mode: would have deleted S3 vector bucket {name}."
+    delete_vector_bucket(client, name):
+    return f"S3 vector bucket {name} deleted."
 
 
 def _ensure_present(client, module: AnsibleAWSModule, name: str, existing: Optional[Dict[str, Any]]) -> Dict[str, Any]:
@@ -306,7 +305,8 @@ def _read_bucket(client, module: AnsibleAWSModule, name: str, existing: Optional
 def _ensure_absent(client, module: AnsibleAWSModule, name: str, existing: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     result = {"changed": False, "msg": f"S3 vector bucket {name} does not exist.", "vector_bucket": {}}
     if existing:
-        result["changed"], result["msg"] = _delete_bucket(client, module, name)
+        result["changed"] = True
+        result["msg"] = _delete_bucket(client, module, name)
     return result
 
 
