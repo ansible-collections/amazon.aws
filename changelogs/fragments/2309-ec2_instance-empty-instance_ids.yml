@@ -1,0 +1,3 @@
+---
+bugfixes:
+  - ec2_instance - no longer terminates every instance in the default subnet when ``state=absent`` or ``state=terminated`` is used with an empty ``instance_ids`` list (https://github.com/ansible-collections/amazon.aws/issues/2309).
