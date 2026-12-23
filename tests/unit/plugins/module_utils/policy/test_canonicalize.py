@@ -25,6 +25,9 @@ def test_canonify_root_arn():
     assert _canonify_root_arn("Some String") == "Some String"
     assert _canonify_root_arn("123456789012") == "123456789012"
     assert _canonify_root_arn("arn:aws:iam::123456789012:root") == "123456789012"
+    assert _canonify_root_arn("arn:aws-cn:iam::123456789012:root") == "123456789012"
+    assert _canonify_root_arn("arn:aws-us-gov:iam::123456789012:root") == "123456789012"
+    assert _canonify_root_arn("arn:aws-cn:iam::123456789012:user/root") == "arn:aws-cn:iam::123456789012:user/root"
 
 
 def test_canonify_policy_dict_item_principal():

@@ -28,6 +28,7 @@
 # LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE
 # USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
+import re
 from functools import cmp_to_key
 
 from ansible.module_utils.common.text.converters import to_text
@@ -36,7 +37,7 @@ from ansible.module_utils.common.text.converters import to_text
 def _canonify_root_arn(arn):
     # There are multiple ways to specifiy delegation of access to an account
     # https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_elements_principal.html#principal-accounts
-    if arn.startswith("arn:aws:iam::") and arn.endswith(":root"):
+    if re.match(r"arn:aws(-[a-z\-]+)?:iam::", arn) and arn.endswith(":root"):
         arn = arn.split(":")[4]
     return arn
 

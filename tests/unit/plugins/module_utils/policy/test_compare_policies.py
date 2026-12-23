@@ -317,3 +317,30 @@ class TestComparePolicy:
         * Principal: "*" vs Principal: ["AWS": "*"]
         """
         assert compare_policies(self.wildcard_policy_one, self.wildcard_policy_two) is False
+
+    def test_compare_root_arn_and_account_id_in_other_partitions(self):
+        """Testing that an account ID and the matching root ARN are equal in
+        the aws-cn and aws-us-gov partitions, as they are in aws.
+        """
+        for partition in ["aws", "aws-cn", "aws-us-gov"]:
+            account_id_policy = {
+                "Version": "2012-10-17",
+                "Statement": [
+                    {
+                        "Action": "sts:AssumeRole",
+                        "Effect": "Allow",
+                        "Principal": {"AWS": "123456789012"},
+                    }
+                ],
+            }
+            root_arn_policy = {
+                "Version": "2012-10-17",
+                "Statement": [
+                    {
+                        "Action": "sts:AssumeRole",
+                        "Effect": "Allow",
+                        "Principal": {"AWS": f"arn:{partition}:iam::123456789012:root"},
+                    }
+                ],
+            }
+            assert compare_policies(account_id_policy, root_arn_policy) is False, partition
