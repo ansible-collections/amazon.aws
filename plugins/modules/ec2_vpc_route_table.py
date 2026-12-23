@@ -82,6 +82,9 @@ options:
     type: str
 notes:
   - Tags are used to uniquely identify route tables within a VPC when the O(route_table_id) is not supplied.
+  - Support for diff mode was added in release 12.3.0
+  - When running with C(--diff), the returned diff covers routes and subnet/gateway associations.
+    Tag changes are not included in the before/after diff.
 extends_documentation_fragment:
   - amazon.aws.common.modules
   - amazon.aws.region.modules
@@ -327,6 +330,130 @@ from ansible_collections.amazon.aws.plugins.module_utils.ec2 import replace_rout
 from ansible_collections.amazon.aws.plugins.module_utils.modules import AnsibleAWSModule
 from ansible_collections.amazon.aws.plugins.module_utils.transformation import ansible_dict_to_boto3_filter_list
 from ansible_collections.amazon.aws.plugins.module_utils.waiters import wait_for_resource_state
+
+# Keys included in --diff route entries (snake_case after normalization)
+_DIFF_ROUTE_KEYS = (
+    "destination_cidr_block",
+    "destination_ipv6_cidr_block",
+    "destination_prefix_list_id",
+    "gateway_id",
+    "nat_gateway_id",
+    "carrier_gateway_id",
+    "transit_gateway_id",
+    "instance_id",
+    "network_interface_id",
+    "vpc_peering_connection_id",
+)
+
+
+def route_to_diff_dict(route: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """Convert a CamelCase boto3 route or route spec into a stable diff entry."""
+    snake = camel_dict_to_snake_dict(route)
+    if snake.get("gateway_id") == "local":
+        return None
+    if snake.get("origin") == "EnableVgwRoutePropagation":
+        return None
+    result = {key: snake[key] for key in _DIFF_ROUTE_KEYS if snake.get(key) is not None}
+    return result or None
+
+
+def _route_dest_key(route: Dict[str, Any]) -> Tuple[str, str, str]:
+    return (
+        route.get("destination_cidr_block") or "",
+        route.get("destination_ipv6_cidr_block") or "",
+        route.get("destination_prefix_list_id") or "",
+    )
+
+
+def _route_sort_key(route: Dict[str, Any]) -> Tuple[str, str, str]:
+    return _route_dest_key(route)
+
+
+def snapshot_route_table_state(route_table: Dict[str, Any]) -> Dict[str, Any]:
+    """Build a diff-friendly snapshot from a boto3 RouteTable description."""
+    routes = []
+    for route in route_table.get("Routes") or []:
+        diff_route = route_to_diff_dict(route)
+        if diff_route:
+            routes.append(diff_route)
+
+    subnets = [
+        association["SubnetId"]
+        for association in (route_table.get("Associations") or [])
+        if not association.get("Main") and association.get("SubnetId")
+    ]
+
+    gateway_id = None
+    for association in route_table.get("Associations") or []:
+        if association.get("Main"):
+            continue
+        if association.get("GatewayId") and association.get("AssociationState", {}).get("State") in (
+            "associated",
+            "associating",
+        ):
+            gateway_id = association["GatewayId"]
+            break
+
+    return {"routes": routes, "subnets": subnets, "gateway_id": gateway_id}
+
+
+def desired_route_table_state(
+    module: AnsibleAWSModule,
+    route_specs: List[Dict[str, Any]],
+    subnet_ids: List[str],
+    before: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Predicted after-state from module parameters, normalized like AWS describe."""
+    before = before or {}
+    purge_routes = module.params.get("purge_routes", True)
+
+    new_routes = [route for route in (route_to_diff_dict(spec) for spec in route_specs) if route]
+    new_dests = {_route_dest_key(route) for route in new_routes}
+    if purge_routes:
+        # Mirror ensure_routes(): only IPv4 DestinationCidrBlock CreateRoute entries are purged.
+        # IPv6 / prefix-list routes lack DestinationCidrBlock and are left in place.
+        kept = [
+            route
+            for route in (before.get("routes") or [])
+            if not route.get("destination_cidr_block") and _route_dest_key(route) not in new_dests
+        ]
+        routes = kept + new_routes
+    else:
+        kept = [route for route in (before.get("routes") or []) if _route_dest_key(route) not in new_dests]
+        routes = kept + new_routes
+
+    if module.params.get("subnets") is not None:
+        if module.params.get("purge_subnets", True):
+            subnets = list(subnet_ids)
+        else:
+            subnets = list(set(before.get("subnets") or []) | set(subnet_ids))
+    else:
+        subnets = list(before.get("subnets") or [])
+
+    gateway_id = module.params.get("gateway_id")
+    if gateway_id is None:
+        gateway_id = before.get("gateway_id")
+    elif gateway_id in ("None", ""):
+        gateway_id = None
+
+    return {"routes": routes, "subnets": subnets, "gateway_id": gateway_id}
+
+
+def normalize_diff(buffer: Dict[str, Any]) -> Dict[str, Any]:
+    """Sort routes and subnet IDs for stable before/after comparison."""
+
+    def _normalize_state(state: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+        state = state or {}
+        return {
+            "routes": sorted(state.get("routes") or [], key=_route_sort_key),
+            "subnets": sorted(state.get("subnets") or []),
+            "gateway_id": state.get("gateway_id"),
+        }
+
+    return {
+        "before": _normalize_state(buffer.get("before")),
+        "after": _normalize_state(buffer.get("after")),
+    }
 
 
 def find_subnets(
@@ -668,18 +795,25 @@ def ensure_route_table_absent(connection, module: AnsibleAWSModule) -> Dict[str,
     if route_table is None:
         return {"changed": False}
 
-    # disassociate subnets and gateway before deleting route table
-    changed = False
-    if module.check_mode:
-        changed = True
-    else:
-        changed = ensure_subnet_associations(
-            connection=connection, module=module, route_table=route_table, subnets=[], purge_subnets=purge_subnets
-        )
-        changed |= disassociate_gateway(connection=connection, module=module, route_table=route_table)
-        changed |= delete_route_table(connection, route_table_id=route_table["RouteTableId"])
+    before = snapshot_route_table_state(route_table) if module._diff else {}  # pylint: disable=protected-access
 
-    return {"changed": changed}
+    # disassociate subnets and gateway before deleting route table
+    if module.check_mode:
+        result: Dict[str, Any] = {"changed": True}
+        if module._diff:  # pylint: disable=protected-access
+            result["diff"] = {"before": before, "after": {}}
+        return result
+
+    changed = ensure_subnet_associations(
+        connection=connection, module=module, route_table=route_table, subnets=[], purge_subnets=purge_subnets
+    )
+    changed |= disassociate_gateway(connection=connection, module=module, route_table=route_table)
+    changed |= delete_route_table(connection, route_table_id=route_table["RouteTableId"])
+
+    result = {"changed": changed}
+    if module._diff:  # pylint: disable=protected-access
+        result["diff"] = {"before": before, "after": {}}
+    return result
 
 
 def get_route_table_info(connection, module: AnsibleAWSModule, route_table: Dict[str, Any]) -> Optional[Dict[str, Any]]:
@@ -730,18 +864,36 @@ def ensure_route_table_present(connection, module: AnsibleAWSModule) -> Dict[str
     changed = False
     tags_valid = False
     route_table = None
+    associated_subnet_ids: List[str] = []
 
     if lookup == "tag" and tags is not None:
         route_table = get_route_table_by_tags(connection, module, vpc_id, tags)
     elif lookup == "id":
         route_table = get_route_table_by_id(connection, route_table_id)
 
+    before: Dict[str, Any] = {}
+    if route_table and module._diff:  # pylint: disable=protected-access
+        before = snapshot_route_table_state(route_table)
+
     # If no route table returned then create new route table
     if route_table is None:
         changed = True
+        # Only resolve subnets here for check-mode diff; live runs resolve below at association time.
+        if module.check_mode and subnets is not None:
+            associated_subnets = find_subnets(connection, module, vpc_id, subnets)
+            associated_subnet_ids = [subnet["SubnetId"] for subnet in associated_subnets]
+
         if module.check_mode:
-            route_table = {"id": "rtb-xxxxxxxx", "route_table_id": "rtb-xxxxxxxx", "vpc_id": vpc_id}
-            module.exit_json(changed=changed, route_table=route_table)
+            result: Dict[str, Any] = {
+                "changed": True,
+                "route_table": {"id": "rtb-xxxxxxxx", "route_table_id": "rtb-xxxxxxxx", "vpc_id": vpc_id},
+            }
+            if module._diff:  # pylint: disable=protected-access
+                result["diff"] = {
+                    "before": before,
+                    "after": desired_route_table_state(module, routes, associated_subnet_ids, before),
+                }
+            return result
 
         route_table = create_route_table(connection, vpc_id, tags)
         # try to wait for route table to be present before moving on
@@ -770,6 +922,7 @@ def ensure_route_table_present(connection, module: AnsibleAWSModule) -> Dict[str
 
     if subnets is not None:
         associated_subnets = find_subnets(connection, module, vpc_id, subnets)
+        associated_subnet_ids = [subnet["SubnetId"] for subnet in associated_subnets]
         changed |= ensure_subnet_associations(
             connection=connection,
             module=module,
@@ -792,7 +945,18 @@ def ensure_route_table_present(connection, module: AnsibleAWSModule) -> Dict[str
         # pause to allow route table routes/subnets/associations to be updated before exiting with final state
         sleep(5)
 
-    return dict(changed=changed, route_table=get_route_table_info(connection, module, route_table))
+    result = dict(changed=changed, route_table=get_route_table_info(connection, module, route_table))
+    if module._diff:  # pylint: disable=protected-access
+        if module.check_mode:
+            after = desired_route_table_state(module, routes, associated_subnet_ids, before)
+        else:
+            refreshed = get_route_table_by_id(connection, route_table["RouteTableId"])
+            if refreshed:
+                after = snapshot_route_table_state(refreshed)
+            else:
+                after = desired_route_table_state(module, routes, associated_subnet_ids, before)
+        result["diff"] = {"before": before, "after": after}
+    return result
 
 
 def main() -> None:
@@ -831,6 +995,9 @@ def main() -> None:
     except AnsibleEC2Error as e:
         module.fail_json_aws_error(e)
 
+    diff = result.pop("diff", None)
+    if module._diff and diff is not None:  # pylint: disable=protected-access
+        result["diff"] = normalize_diff(diff)
     module.exit_json(**result)
 
 

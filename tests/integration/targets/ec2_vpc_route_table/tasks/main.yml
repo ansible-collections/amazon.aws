@@ -162,6 +162,8 @@
         purge_subnets: false
       register: vpc_attachment
 
+    - ansible.builtin.include_tasks: diff_mode.yml
+
     - name: CHECK MODE - route table should be created
       amazon.aws.ec2_vpc_route_table:
         vpc_id: "{{ vpc.vpc.id }}"
