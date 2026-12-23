@@ -359,24 +359,26 @@ def _project(module, as_group=None, ec2_connection=None, **params):
 
 class TestProjectCreate:
     def test_create(self, module):
-        after = _project(
-            module,
-            launch_config_name="my-lc",
-            min_size=1,
-            max_size=3,
-            vpc_zone_identifier=["subnet-b", "subnet-a"],
-            load_balancers=["lb-b", "lb-a"],
-            health_check_type="ELB",
-            health_check_period=60,
-            default_cooldown=10,
-            termination_policies=["OldestInstance"],
-            max_instance_lifetime=86400,
-            placement_group="pg",
-            suspend_processes=["Terminate", "Launch"],
-            tags=[{"z": "1", "propagate_at_launch": False}, {"a": "2"}],
-            metrics_collection=True,
-            metrics_list=["GroupMinSize", "GroupMaxSize"],
-        )
+        subnets = [{"AvailabilityZone": "us-east-1a"}, {"AvailabilityZone": "us-east-1b"}]
+        with patch.object(asg_module, "describe_subnets", return_value=subnets):
+            after = _project(
+                module,
+                launch_config_name="my-lc",
+                min_size=1,
+                max_size=3,
+                vpc_zone_identifier=["subnet-b", "subnet-a"],
+                load_balancers=["lb-b", "lb-a"],
+                health_check_type="ELB",
+                health_check_period=60,
+                default_cooldown=10,
+                termination_policies=["OldestInstance"],
+                max_instance_lifetime=86400,
+                placement_group="pg",
+                suspend_processes=["Terminate", "Launch"],
+                tags=[{"z": "1", "propagate_at_launch": False}, {"a": "2"}],
+                metrics_collection=True,
+                metrics_list=["GroupMinSize", "GroupMaxSize"],
+            )
         assert after == {
             "auto_scaling_group_name": "my-asg",
             "launch_config_name": "my-lc",
@@ -391,7 +393,7 @@ class TestProjectCreate:
             "termination_policies": ["OldestInstance"],
             "max_instance_lifetime": 86400,
             "placement_group": "pg",
-            "availability_zones": [],
+            "availability_zones": ["us-east-1a", "us-east-1b"],
             "vpc_zone_identifier": ["subnet-a", "subnet-b"],
             "load_balancer_names": ["lb-a", "lb-b"],
             "target_group_arns": [],
@@ -411,10 +413,29 @@ class TestProjectCreate:
         after = _project(module, ec2_connection=ec2_connection, min_size=1, max_size=1, launch_config_name="my-lc")
         assert after["availability_zones"] == ["us-east-1a", "us-east-1b"]
 
-    def test_no_default_availability_zones_with_subnets(self, module):
+    def test_availability_zones_are_derived_from_the_subnets(self, module):
         ec2_connection = MagicMock()
-        after = _project(module, ec2_connection=ec2_connection, vpc_zone_identifier=["subnet-a"], min_size=1)
+        subnets = [
+            {"SubnetId": "subnet-a", "AvailabilityZone": "us-east-1b"},
+            {"SubnetId": "subnet-b", "AvailabilityZone": "us-east-1a"},
+            {"SubnetId": "subnet-c", "AvailabilityZone": "us-east-1a"},
+        ]
+        with patch.object(asg_module, "describe_subnets", return_value=subnets) as describe:
+            after = _project(
+                module,
+                ec2_connection=ec2_connection,
+                vpc_zone_identifier=["subnet-b", "subnet-a", "subnet-c"],
+                min_size=1,
+            )
+        describe.assert_called_once_with(ec2_connection, SubnetIds=["subnet-b", "subnet-a", "subnet-c"])
         ec2_connection.describe_availability_zones.assert_not_called()
+        # The zones of subnets in the same availability zone are reported once
+        assert after["availability_zones"] == ["us-east-1a", "us-east-1b"]
+
+    def test_availability_zones_are_empty_when_the_subnets_do_not_exist(self, module):
+        # describe_subnets returns [] when the subnets do not exist
+        with patch.object(asg_module, "describe_subnets", return_value=[]):
+            after = _project(module, vpc_zone_identifier=["subnet-missing"], min_size=1)
         assert after["availability_zones"] == []
 
     def test_create_with_launch_template(self, module):
@@ -542,6 +563,20 @@ class TestProjectUpdate:
         after = _project(module, _as_group(), load_balancers=[], target_group_arns=["arn:tg-c"])
         assert after["load_balancer_names"] == []
         assert after["target_group_arns"] == ["arn:tg-c"]
+
+    def test_availability_zones_follow_the_subnets(self, module):
+        # AWS re-derives the availability zones of the group when its subnets are modified
+        subnets = [{"SubnetId": "subnet-c", "AvailabilityZone": "us-east-1c"}]
+        with patch.object(asg_module, "describe_subnets", return_value=subnets):
+            after = _project(module, _as_group(), vpc_zone_identifier=["subnet-c"])
+        assert after["vpc_zone_identifier"] == ["subnet-c"]
+        assert after["availability_zones"] == ["us-east-1c"]
+
+    def test_subnets_are_not_looked_up_when_not_specified(self, module):
+        with patch.object(asg_module, "describe_subnets") as describe:
+            after = _project(module, _as_group())
+        describe.assert_not_called()
+        assert after["availability_zones"] == _view()["availability_zones"]
 
     def test_placement_group_cannot_be_modified(self, module):
         after = _project(module, _as_group(PlacementGroup="old"), placement_group="new")

@@ -858,6 +858,7 @@ from ansible_collections.amazon.aws.plugins.module_utils.autoscaling import get_
 from ansible_collections.amazon.aws.plugins.module_utils.autoscaling import get_min_viable_instances_waiter
 from ansible_collections.amazon.aws.plugins.module_utils.autoscaling import transform_autoscaling_group
 from ansible_collections.amazon.aws.plugins.module_utils.ec2 import describe_launch_templates
+from ansible_collections.amazon.aws.plugins.module_utils.ec2 import describe_subnets
 from ansible_collections.amazon.aws.plugins.module_utils.elb import get_elb_waiter
 from ansible_collections.amazon.aws.plugins.module_utils.elb import get_min_healthy_instances_waiter
 from ansible_collections.amazon.aws.plugins.module_utils.elb_utils import describe_target_groups
@@ -1817,7 +1818,11 @@ def _project_zones(view: dict[str, Any], creating: bool, ec2_connection: ClientT
         view["vpc_zone_identifier"] = sorted(params["vpc_zone_identifier"])
     if params["availability_zones"]:
         view["availability_zones"] = sorted(params["availability_zones"])
-    elif creating and not params["vpc_zone_identifier"]:
+    elif params["vpc_zone_identifier"]:
+        # AWS derives the availability zones of the group from its subnets
+        subnets = describe_subnets(ec2_connection, SubnetIds=params["vpc_zone_identifier"])
+        view["availability_zones"] = sorted({subnet["AvailabilityZone"] for subnet in subnets})
+    elif creating:
         # Same default as the creation of the group, all the zones of the region
         zones = ec2_connection.describe_availability_zones()["AvailabilityZones"]
         view["availability_zones"] = sorted(zone["ZoneName"] for zone in zones)

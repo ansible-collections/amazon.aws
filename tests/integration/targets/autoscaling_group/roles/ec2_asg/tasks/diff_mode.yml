@@ -65,6 +65,7 @@
           - check_mode_result.diff.after.auto_scaling_group.max_size == 1
           - check_mode_result.diff.after.auto_scaling_group.desired_capacity == 0
           - check_mode_result.diff.after.auto_scaling_group.vpc_zone_identifier == [testing_subnet.subnet.id]
+          - check_mode_result.diff.after.auto_scaling_group.availability_zones == [testing_subnet.subnet.availability_zone]
           - check_mode_result.diff.after.auto_scaling_group.suspended_processes == ['AZRebalance', 'Launch']
           - check_mode_result.diff.after.auto_scaling_group.metrics_collection | map(attribute='metric') | list == ['GroupMaxSize', 'GroupMinSize']
           - check_mode_result.diff.after.auto_scaling_group.tags == expected_tags
@@ -140,6 +141,7 @@
           - info_result.results.0.max_size == result.diff.after.auto_scaling_group.max_size
           - info_result.results.0.desired_capacity == result.diff.after.auto_scaling_group.desired_capacity
           - info_result.results.0.launch_config_name == result.diff.after.auto_scaling_group.launch_config_name
+          - info_result.results.0.availability_zones == result.diff.after.auto_scaling_group.availability_zones
           - info_result.results.0.tags | map(attribute='key') | sort == result.diff.after.auto_scaling_group.tags | map(attribute='key') | list
           - info_result.results.0.suspended_processes | map(attribute='process_name') | sort == result.diff.after.auto_scaling_group.suspended_processes
 
