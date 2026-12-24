@@ -1305,6 +1305,20 @@ instances:
             returned: always
             type: dict
             sample: vpc-0011223344
+spec:
+    description:
+      - The parameters passed to the EC2 RunInstances API to launch instances.
+      - In check mode, the parameters that would be passed.
+    returned: >-
+      when instances are launched, and in check mode when the task sets an image and an instance type
+      or a launch template, unless O(state=absent) or O(state=terminated)
+    type: dict
+    sample:
+        ClientToken: 3f8a2c9d6b1e4f7a8c0d2e5b9a1f6c3d
+        ImageId: ami-0123456789abcdef0
+        InstanceType: t3.micro
+        MaxCount: 1
+        MinCount: 1
 """
 
 import time
@@ -1764,6 +1778,14 @@ def build_instance_tags(params: Dict[str, Any]) -> List[Dict[str, Any]]:
         tags["Name"] = params.get("name")
     specs = boto3_tag_specifications(tags, ["volume", "instance"])
     return specs
+
+
+def has_run_instance_params(params: Dict[str, Any]) -> bool:
+    # build_run_instance_spec() fails without an image and an instance type, or a launch template.
+    if params.get("launch_template"):
+        return True
+    image_id = params.get("image_id") or (params.get("image") or {}).get("id")
+    return bool(image_id and params.get("instance_type"))
 
 
 def build_run_instance_spec(client, module: AnsibleAWSModule, current_count: int = 0) -> Dict[str, Any]:
@@ -2390,6 +2412,8 @@ def handle_existing(
     state_results = ensure_instance_state(client, module, state, filters)
     alter_config_result["changed"] |= state_results.pop("changed", False)
     result = {**state_results, **alter_config_result}
+    if module.check_mode and has_run_instance_params(module.params):
+        result["spec"] = build_run_instance_spec(client, module, len(existing_matches))
 
     return result
 
