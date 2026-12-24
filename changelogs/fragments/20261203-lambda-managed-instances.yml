@@ -1,0 +1,3 @@
+---
+minor_changes:
+  - lambda - support Lambda Managed Instances capacity provider configuration and publish changes to ``$LATEST.PUBLISHED``.
