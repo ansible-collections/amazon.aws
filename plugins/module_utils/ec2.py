@@ -612,6 +612,85 @@ def describe_vpc_endpoint_services(
     return results
 
 
+# EC2 VPC Endpoint Service Configurations (provider side)
+class EC2VpcEndpointServiceConfigurationErrorHandler(AWSErrorHandler):
+    _CUSTOM_EXCEPTION = AnsibleEC2Error
+
+    @classmethod
+    def _is_missing(cls):
+        return is_boto3_error_code(["InvalidVpcEndpointService.NotFound", "InvalidVpcEndpointServiceId.NotFound"])
+
+
+@EC2VpcEndpointServiceConfigurationErrorHandler.list_error_handler("describe vpc endpoint service configurations", [])
+@AWSRetry.jittered_backoff()
+def describe_vpc_endpoint_service_configurations(
+    client, **params: Dict[str, Union[List[str], int, List[Dict[str, Union[str, List[str]]]]]]
+) -> List[Dict[str, Any]]:
+    """
+    Wrap call to the AWS API describe_vpc_endpoint_service_configurations (used by a service
+    provider to describe the VPC endpoint service configurations it owns).
+        Parameters:
+            client: The boto3 client.
+            params: Optional keyword arguments passed to the API (e.g. ServiceIds, Filters).
+        Returns:
+            A list of VPC endpoint service configurations.
+    """
+    paginator = client.get_paginator("describe_vpc_endpoint_service_configurations")
+    return paginator.paginate(**params).build_full_result()["ServiceConfigurations"]
+
+
+@EC2VpcEndpointServiceConfigurationErrorHandler.common_error_handler("create vpc endpoint service configuration")
+@AWSRetry.jittered_backoff()
+def create_vpc_endpoint_service_configuration(
+    client,
+    **params: Dict[
+        str, Union[str, bool, List[str], List[Dict[str, Union[str, List[Dict[str, str]]]]], EC2TagSpecifications]
+    ],
+) -> Dict[str, Any]:
+    """
+    Wrap call to the AWS API create_vpc_endpoint_service_configuration (create a VPC endpoint
+    service configuration backed by one or more Network or Gateway Load Balancers).
+        Parameters:
+            client: The boto3 client.
+            params: Keyword arguments passed to the API.
+        Returns:
+            The created VPC endpoint service configuration.
+    """
+    return client.create_vpc_endpoint_service_configuration(**params)["ServiceConfiguration"]
+
+
+@EC2VpcEndpointServiceConfigurationErrorHandler.common_error_handler("modify vpc endpoint service configuration")
+@AWSRetry.jittered_backoff()
+def modify_vpc_endpoint_service_configuration(client, **params: Dict[str, Union[str, bool, List[str]]]) -> bool:
+    """
+    Wrap call to the AWS API modify_vpc_endpoint_service_configuration (modify the attributes of
+    an existing VPC endpoint service configuration).
+        Parameters:
+            client: The boto3 client.
+            params: Keyword arguments passed to the API (ServiceId plus the attributes to change).
+        Returns:
+            True when the modification was successful.
+    """
+    return client.modify_vpc_endpoint_service_configuration(**params)["Return"]
+
+
+@EC2VpcEndpointServiceConfigurationErrorHandler.deletion_error_handler("delete vpc endpoint service configurations")
+@AWSRetry.jittered_backoff()
+def delete_vpc_endpoint_service_configurations(
+    client, service_ids: List[str]
+) -> List[Dict[str, Union[str, Dict[str, str]]]]:
+    """
+    Wrap call to the AWS API delete_vpc_endpoint_service_configurations (delete one or more VPC
+    endpoint service configurations).
+        Parameters:
+            client: The boto3 client.
+            service_ids: The IDs of the service configurations to delete.
+        Returns:
+            A list of the service configurations that could not be deleted (empty on full success).
+    """
+    return client.delete_vpc_endpoint_service_configurations(ServiceIds=service_ids).get("Unsuccessful", [])
+
+
 # EC2 VPC DHCP Option
 class EC2VpcDhcpOptionErrorHandler(AWSErrorHandler):
     _CUSTOM_EXCEPTION = AnsibleEC2Error

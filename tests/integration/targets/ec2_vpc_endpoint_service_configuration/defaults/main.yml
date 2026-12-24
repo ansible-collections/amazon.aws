@@ -1,0 +1,10 @@
+---
+vpc_name: "{{ resource_prefix }}-vpce-svc-cfg"
+vpc_cidr: "10.229.0.0/16"
+subnet_cidr_1: "10.229.1.0/24"
+subnet_cidr_2: "10.229.2.0/24"
+# NLB names are limited to 32 characters, must be alphanumeric/hyphen and not end with a hyphen.
+# tiny_prefix is the short, unique-per-run prefix (resource_prefix[:26] keeps the constant
+# leading part of the CI prefix and can collide across concurrent runs).
+nlb_name_1: "nlb1-{{ tiny_prefix }}"
+nlb_name_2: "nlb2-{{ tiny_prefix }}"
