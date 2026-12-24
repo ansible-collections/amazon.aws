@@ -1,0 +1,381 @@
+---
+- name: Test diff mode
+  vars:
+    test_launch_template_name: "{{ resource_prefix }}-diff-mode"
+    diff_secret: SUPER_SECRET_VALUE
+    diff_user_data: "{{ ('export DB_PASSWORD=' ~ diff_secret) | b64encode }}"
+    diff_block_device_mappings:
+      - device_name: /dev/sdb
+        ebs:
+          volume_size: 8
+          delete_on_termination: true
+      - device_name: /dev/sdc
+        ebs:
+          volume_size: 16
+          delete_on_termination: true
+    diff_network_interfaces:
+      - device_index: 0
+        associate_public_ip_address: false
+        delete_on_termination: true
+      - device_index: 1
+        associate_public_ip_address: false
+        delete_on_termination: false
+  block:
+    # ============================================================
+    # Create the launch template
+    # The lists are not provided in the same order in check mode and when the template is created,
+    # the order of the elements must not have any effect on the diff
+    - name: Create a launch template (CHECK MODE + DIFF)
+      amazon.aws.ec2_launch_template:
+        name: "{{ test_launch_template_name }}"
+        image_id: "{{ ec2_ami_id }}"
+        instance_type: t3.micro
+        user_data: "{{ diff_user_data }}"
+        block_device_mappings: "{{ diff_block_device_mappings | reverse | list }}"
+        network_interfaces: "{{ diff_network_interfaces | reverse | list }}"
+        tags:
+          environment: dev
+          team: ansible
+      register: check_mode_result
+      check_mode: true
+      diff: true
+
+    - name: Assert the diff in check mode describes the launch template to create
+      ansible.builtin.assert:
+        that:
+          - check_mode_result is changed
+          - check_mode_result.diff.before.launch_template is none
+          - check_mode_result.diff.after.launch_template.launch_template_name == test_launch_template_name
+          - check_mode_result.diff.after.launch_template.default_version == 1
+          - check_mode_result.diff.after.launch_template.latest_version == 1
+          - 'check_mode_result.diff.after.launch_template.tags == {"environment": "dev", "team": "ansible"}'
+          - check_mode_result.diff.after.launch_template.launch_template_data.image_id == ec2_ami_id
+          - check_mode_result.diff.after.launch_template.launch_template_data.instance_type == 't3.micro'
+          - check_mode_result.diff.after.launch_template.launch_template_data.block_device_mappings | map(attribute='device_name') | list == ['/dev/sdb', '/dev/sdc']
+          - check_mode_result.diff.after.launch_template.launch_template_data.network_interfaces | map(attribute='device_index') | list == [0, 1]
+
+    - name: Retrieve Launch template information
+      amazon.aws.ec2_launch_template_info:
+        filters:
+          launch-template-name: "{{ test_launch_template_name }}"
+      register: _templates
+      failed_when: _templates.launch_templates | length != 0
+
+    - name: Create a launch template without diff mode (CHECK MODE)
+      amazon.aws.ec2_launch_template:
+        name: "{{ test_launch_template_name }}"
+        image_id: "{{ ec2_ami_id }}"
+        instance_type: t3.micro
+      register: nodiff_check_mode_result
+      check_mode: true
+      diff: false
+
+    - name: Assert the diff is only returned in diff mode (create)
+      ansible.builtin.assert:
+        that:
+          - nodiff_check_mode_result is changed
+          - "'diff' not in nodiff_check_mode_result"
+
+    - name: Create a launch template (DIFF)
+      amazon.aws.ec2_launch_template:
+        name: "{{ test_launch_template_name }}"
+        image_id: "{{ ec2_ami_id }}"
+        instance_type: t3.micro
+        user_data: "{{ diff_user_data }}"
+        block_device_mappings: "{{ diff_block_device_mappings }}"
+        network_interfaces: "{{ diff_network_interfaces }}"
+        tags:
+          environment: dev
+          team: ansible
+      register: result
+      diff: true
+
+    - name: Assert the diff of the new launch template matches the diff in check mode
+      ansible.builtin.assert:
+        that:
+          - result is changed
+          - result.diff.before.launch_template is none
+          - result.diff.after == check_mode_result.diff.after
+
+    - name: Assert secrets are not part of the diff
+      ansible.builtin.assert:
+        that:
+          - result.diff.after.launch_template.launch_template_data.user_data == 'VALUE_SPECIFIED_IN_NO_LOG_PARAMETER'
+          - diff_secret not in (result.diff | to_json)
+          - diff_user_data not in (result.diff | to_json)
+          - diff_secret not in (check_mode_result.diff | to_json)
+          - diff_user_data not in (check_mode_result.diff | to_json)
+
+    - name: Retrieve Launch template information
+      amazon.aws.ec2_launch_template_info:
+        filters:
+          launch-template-name: "{{ test_launch_template_name }}"
+      register: _templates
+
+    - name: Assert the diff reflects the launch template
+      ansible.builtin.assert:
+        that:
+          - _templates.launch_templates[0].versions | length == 1
+          - _templates.launch_templates[0].versions[0].launch_template_data.instance_type == result.diff.after.launch_template.launch_template_data.instance_type
+          - _templates.launch_templates[0].versions[0].launch_template_data.block_device_mappings | length == 2
+          - _templates.launch_templates[0].default_version_number == result.diff.after.launch_template.default_version
+
+    # ============================================================
+    # No change
+    - name: Run the module again (DIFF)
+      amazon.aws.ec2_launch_template:
+        name: "{{ test_launch_template_name }}"
+        image_id: "{{ ec2_ami_id }}"
+        instance_type: t3.micro
+        user_data: "{{ diff_user_data }}"
+        block_device_mappings: "{{ diff_block_device_mappings }}"
+        network_interfaces: "{{ diff_network_interfaces }}"
+        tags:
+          environment: dev
+          team: ansible
+      register: result
+      diff: true
+
+    - name: Assert there is no difference when nothing changes
+      ansible.builtin.assert:
+        that:
+          - result is not changed
+          - result.diff.before.launch_template is not none
+          - result.diff.before == result.diff.after
+
+    - name: Run the module again without diff mode
+      amazon.aws.ec2_launch_template:
+        name: "{{ test_launch_template_name }}"
+        image_id: "{{ ec2_ami_id }}"
+        instance_type: t3.micro
+        user_data: "{{ diff_user_data }}"
+        block_device_mappings: "{{ diff_block_device_mappings }}"
+        network_interfaces: "{{ diff_network_interfaces }}"
+        tags:
+          environment: dev
+          team: ansible
+      register: result
+      diff: false
+
+    - name: Assert the diff is only returned in diff mode (no change)
+      ansible.builtin.assert:
+        that:
+          - result is not changed
+          - "'diff' not in result"
+
+    # ============================================================
+    # Update a nested field, this creates a new version of the launch template
+    - name: Update the launch template (CHECK MODE + DIFF)
+      amazon.aws.ec2_launch_template:
+        name: "{{ test_launch_template_name }}"
+        image_id: "{{ ec2_ami_id }}"
+        instance_type: t3.small
+        user_data: "{{ diff_user_data }}"
+        block_device_mappings: "{{ diff_block_device_mappings | reverse | list }}"
+        network_interfaces: "{{ diff_network_interfaces | reverse | list }}"
+        metadata_options:
+          http_tokens: required
+        tags:
+          environment: dev
+          team: ansible
+      register: check_mode_result
+      check_mode: true
+      diff: true
+
+    - name: Assert the diff in check mode only contains the changes
+      ansible.builtin.assert:
+        that:
+          - check_mode_result is changed
+          - check_mode_result.diff.before.launch_template.latest_version == 1
+          - check_mode_result.diff.after.launch_template.latest_version == 2
+          - check_mode_result.diff.before.launch_template.default_version == 1
+          - check_mode_result.diff.after.launch_template.default_version == 2
+          - check_mode_result.diff.before.launch_template.launch_template_data.instance_type == 't3.micro'
+          - check_mode_result.diff.after.launch_template.launch_template_data.instance_type == 't3.small'
+          - check_mode_result.diff.before.launch_template.launch_template_data.metadata_options is not defined
+          - check_mode_result.diff.after.launch_template.launch_template_data.metadata_options.http_tokens == 'required'
+          # Attributes that are not modified are identical
+          - check_mode_result.diff.before.launch_template.launch_template_data.image_id == check_mode_result.diff.after.launch_template.launch_template_data.image_id
+          - check_mode_result.diff.before.launch_template.launch_template_data.block_device_mappings == check_mode_result.diff.after.launch_template.launch_template_data.block_device_mappings
+          - check_mode_result.diff.before.launch_template.launch_template_data.network_interfaces == check_mode_result.diff.after.launch_template.launch_template_data.network_interfaces
+          - check_mode_result.diff.before.launch_template.tags == check_mode_result.diff.after.launch_template.tags
+
+    - name: Update the launch template (DIFF)
+      amazon.aws.ec2_launch_template:
+        name: "{{ test_launch_template_name }}"
+        image_id: "{{ ec2_ami_id }}"
+        instance_type: t3.small
+        user_data: "{{ diff_user_data }}"
+        block_device_mappings: "{{ diff_block_device_mappings }}"
+        network_interfaces: "{{ diff_network_interfaces }}"
+        metadata_options:
+          http_tokens: required
+        tags:
+          environment: dev
+          team: ansible
+      register: result
+      diff: true
+
+    - name: Assert the diff matches the diff in check mode, whatever the order of the lists
+      ansible.builtin.assert:
+        that:
+          - result is changed
+          - result.diff.before == check_mode_result.diff.before
+          - result.diff.after == check_mode_result.diff.after
+          - diff_secret not in (result.diff | to_json)
+
+    - name: Retrieve Launch template information
+      amazon.aws.ec2_launch_template_info:
+        filters:
+          launch-template-name: "{{ test_launch_template_name }}"
+      register: _templates
+
+    - name: Assert the diff reflects the launch template
+      ansible.builtin.assert:
+        that:
+          - _templates.launch_templates[0].versions | length == 2
+          - _templates.launch_templates[0].latest_version_number == result.diff.after.launch_template.latest_version
+          - _templates.launch_templates[0].default_version_number == result.diff.after.launch_template.default_version
+          - (_templates.launch_templates[0].versions | selectattr('version_number', 'equalto', 2) | first).launch_template_data.instance_type == result.diff.after.launch_template.launch_template_data.instance_type
+          - (_templates.launch_templates[0].versions | selectattr('version_number', 'equalto', 2) | first).launch_template_data.metadata_options.http_tokens == 'required'
+
+    # ============================================================
+    # Update the tags, the launch template data is not modified
+    - name: Update the tags (CHECK MODE + DIFF)
+      amazon.aws.ec2_launch_template:
+        name: "{{ test_launch_template_name }}"
+        image_id: "{{ ec2_ami_id }}"
+        instance_type: t3.small
+        user_data: "{{ diff_user_data }}"
+        block_device_mappings: "{{ diff_block_device_mappings }}"
+        network_interfaces: "{{ diff_network_interfaces }}"
+        metadata_options:
+          http_tokens: required
+        tags:
+          environment: prod
+        purge_tags: true
+      register: check_mode_result
+      check_mode: true
+      diff: true
+
+    - name: Assert only the tags are modified in the diff
+      ansible.builtin.assert:
+        that:
+          - check_mode_result is changed
+          - 'check_mode_result.diff.before.launch_template.tags == {"environment": "dev", "team": "ansible"}'
+          - 'check_mode_result.diff.after.launch_template.tags == {"environment": "prod"}'
+          - check_mode_result.diff.before.launch_template.launch_template_data == check_mode_result.diff.after.launch_template.launch_template_data
+          - check_mode_result.diff.before.launch_template.latest_version == check_mode_result.diff.after.launch_template.latest_version
+
+    - name: Update the tags (DIFF)
+      amazon.aws.ec2_launch_template:
+        name: "{{ test_launch_template_name }}"
+        image_id: "{{ ec2_ami_id }}"
+        instance_type: t3.small
+        user_data: "{{ diff_user_data }}"
+        block_device_mappings: "{{ diff_block_device_mappings }}"
+        network_interfaces: "{{ diff_network_interfaces }}"
+        metadata_options:
+          http_tokens: required
+        tags:
+          environment: prod
+        purge_tags: true
+      register: result
+      diff: true
+
+    - name: Assert the diff matches the diff in check mode
+      ansible.builtin.assert:
+        that:
+          - result is changed
+          - result.diff == check_mode_result.diff
+
+    - name: Update the tags without purging them (CHECK MODE + DIFF)
+      amazon.aws.ec2_launch_template:
+        name: "{{ test_launch_template_name }}"
+        image_id: "{{ ec2_ami_id }}"
+        instance_type: t3.small
+        user_data: "{{ diff_user_data }}"
+        block_device_mappings: "{{ diff_block_device_mappings }}"
+        network_interfaces: "{{ diff_network_interfaces }}"
+        metadata_options:
+          http_tokens: required
+        tags:
+          team: ansible
+        purge_tags: false
+      register: result
+      check_mode: true
+      diff: true
+
+    - name: Assert the existing tags are kept
+      ansible.builtin.assert:
+        that:
+          - result is changed
+          - 'result.diff.before.launch_template.tags == {"environment": "prod"}'
+          - 'result.diff.after.launch_template.tags == {"environment": "prod", "team": "ansible"}'
+
+    # ============================================================
+    # Delete the launch template
+    - name: Delete the launch template (CHECK MODE + DIFF)
+      amazon.aws.ec2_launch_template:
+        name: "{{ test_launch_template_name }}"
+        state: absent
+      register: check_mode_result
+      check_mode: true
+      diff: true
+
+    - name: Assert the launch template is in the before diff only
+      ansible.builtin.assert:
+        that:
+          - check_mode_result is changed
+          - check_mode_result.diff.before.launch_template.launch_template_name == test_launch_template_name
+          - check_mode_result.diff.before.launch_template.latest_version == 2
+          - check_mode_result.diff.after.launch_template is none
+
+    - name: Delete the launch template without diff mode (CHECK MODE)
+      amazon.aws.ec2_launch_template:
+        name: "{{ test_launch_template_name }}"
+        state: absent
+      register: nodiff_check_mode_result
+      check_mode: true
+      diff: false
+
+    - name: Assert the diff is only returned in diff mode (delete)
+      ansible.builtin.assert:
+        that:
+          - nodiff_check_mode_result is changed
+          - "'diff' not in nodiff_check_mode_result"
+
+    - name: Delete the launch template (DIFF)
+      amazon.aws.ec2_launch_template:
+        name: "{{ test_launch_template_name }}"
+        state: absent
+      register: result
+      diff: true
+
+    - name: Assert the diff matches the diff in check mode
+      ansible.builtin.assert:
+        that:
+          - result is changed
+          - result.diff == check_mode_result.diff
+          - not result.diff.after.launch_template
+
+    - name: Delete the launch template again (DIFF)
+      amazon.aws.ec2_launch_template:
+        name: "{{ test_launch_template_name }}"
+        state: absent
+      register: result
+      diff: true
+
+    - name: Assert there is nothing to delete
+      ansible.builtin.assert:
+        that:
+          - result is not changed
+          - result.diff.before.launch_template is none
+          - result.diff.after.launch_template is none
+
+  always:
+    - name: Delete launch template
+      amazon.aws.ec2_launch_template:
+        state: absent
+        name: "{{ test_launch_template_name }}"
+      ignore_errors: true
