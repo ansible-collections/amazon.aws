@@ -332,7 +332,13 @@ def test_describe_db_clusters(m_add_tags_for_rds_hosts, connection):
         "DeletionProtection": True,
     }
 
-    connection.describe_db_clusters.return_value = {"DBClusters": [db_cluster]}
+    conn_paginator = MagicMock()
+    paginate = MagicMock()
+
+    connection.get_paginator.return_value = conn_paginator
+    conn_paginator.paginate.return_value = paginate
+
+    paginate.build_full_result.return_value = {"DBClusters": [db_cluster]}
 
     filters = generate_random_string(with_punctuation=False)
     strict = False
@@ -342,12 +348,38 @@ def test_describe_db_clusters(m_add_tags_for_rds_hosts, connection):
     assert result == [db_cluster]
 
     m_add_tags_for_rds_hosts.assert_called_with(connection, result, strict)
+    connection.get_paginator.assert_called_with("describe_db_clusters")
+    conn_paginator.paginate.assert_called_with(Filters=filters)
+
+
+@pytest.mark.skipif(not HAS_BOTO3, reason="test requires boto3")
+@patch(ADD_TAGS_FOR_RDS_HOSTS)
+def test_describe_db_clusters_returns_all_pages(m_add_tags_for_rds_hosts):
+    import boto3
+    from botocore.stub import Stubber
+
+    client = boto3.client("rds", region_name="us-east-1", aws_access_key_id="x", aws_secret_access_key="x")
+    filters = [{"Name": "engine", "Values": ["aurora-mysql"]}]
+    page1 = [{"DBClusterIdentifier": f"cluster-{i}"} for i in range(100)]
+    page2 = [{"DBClusterIdentifier": "cluster-100"}]
+
+    with Stubber(client) as stubber:
+        stubber.add_response("describe_db_clusters", {"DBClusters": page1, "Marker": "next"}, {"Filters": filters})
+        stubber.add_response("describe_db_clusters", {"DBClusters": page2}, {"Filters": filters, "Marker": "next"})
+
+        result = _describe_db_clusters(connection=client, filters=filters, strict=False)
+
+        stubber.assert_no_pending_responses()
+
+    assert [c["DBClusterIdentifier"] for c in result] == [f"cluster-{i}" for i in range(101)]
 
 
 @pytest.mark.parametrize("strict", [True, False])
 @patch(ADD_TAGS_FOR_RDS_HOSTS)
 def test_describe_db_clusters_with_access_denied(m_add_tags_for_rds_hosts, connection, strict):
-    connection.describe_db_clusters.side_effect = make_clienterror_exception()
+    connection.get_paginator.return_value.paginate.return_value.build_full_result.side_effect = (
+        make_clienterror_exception()
+    )
 
     filters = generate_random_string(with_punctuation=False)
 
@@ -362,7 +394,9 @@ def test_describe_db_clusters_with_access_denied(m_add_tags_for_rds_hosts, conne
 
 @patch(ADD_TAGS_FOR_RDS_HOSTS)
 def test_describe_db_clusters_with_client_error(m_add_tags_for_rds_hosts, connection):
-    connection.describe_db_clusters.side_effect = make_clienterror_exception(code="Unknown")
+    connection.get_paginator.return_value.paginate.return_value.build_full_result.side_effect = (
+        make_clienterror_exception(code="Unknown")
+    )
 
     filters = generate_random_string(with_punctuation=False)
     with pytest.raises(AnsibleInventoryAWSError):

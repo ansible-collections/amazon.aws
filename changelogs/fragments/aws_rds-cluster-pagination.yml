@@ -1,0 +1,2 @@
+bugfixes:
+  - aws_rds - use a paginator for ``describe_db_clusters``, so the inventory now returns all DB clusters instead of only the first 100 (https://github.com/ansible-collections/amazon.aws/pull/3331).
