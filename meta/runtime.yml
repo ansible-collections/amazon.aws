@@ -148,6 +148,10 @@ action_groups:
     - s3_bucket_info
     - s3_object
     - s3_object_info
+    - s3_vector_bucket
+    - s3_vector_bucket_info
+    - s3_vector_index
+    - s3_vector_index_info
     - sts_assume_role
 plugin_routing:
   action:

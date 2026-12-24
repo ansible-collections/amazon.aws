@@ -1,0 +1,6 @@
+---
+dependencies:
+  - role: setup_botocore_pip
+    vars:
+      boto3_version: "1.42.1"
+      botocore_version: "1.42.1"
