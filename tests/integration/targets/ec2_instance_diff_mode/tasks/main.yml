@@ -1,0 +1,319 @@
+---
+- module_defaults:
+    group/aws:
+      access_key: "{{ aws_access_key }}"
+      secret_key: "{{ aws_secret_key }}"
+      session_token: "{{ security_token | default(omit) }}"
+      region: "{{ aws_region }}"
+    amazon.aws.ec2_instance:
+      name: "{{ ec2_instance_diff_name }}"
+      image_id: "{{ ec2_ami_id }}"
+      instance_type: "{{ ec2_instance_type }}"
+      vpc_subnet_id: "{{ testing_subnet_a.subnet.id }}"
+  vars:
+    # The id of the instances created by the module is not known in check mode, ignore it when comparing diffs
+    ignore_instance_id: {instance_id: ignored}
+  block:
+    # ============================================================
+    # Create the instance
+    - name: Create an instance (CHECK MODE + DIFF)
+      amazon.aws.ec2_instance:
+        state: running
+        tags:
+          TestId: "{{ ec2_instance_tag_testid }}"
+        security_groups:
+          - "{{ sg.group_id }}"
+        user_data: "{{ ec2_instance_diff_user_data }}"
+        metadata_options:
+          http_endpoint: enabled
+          http_tokens: required
+        wait: true
+      register: check_mode_result
+      check_mode: true
+      diff: true
+
+    - name: Assert the diff in check mode describes the instance to create
+      ansible.builtin.assert:
+        that:
+          - check_mode_result is changed
+          - check_mode_result.diff.before.instances == []
+          - check_mode_result.diff.after.instances | length == 1
+          - check_mode_result.diff.after.instances.0.instance_type == ec2_instance_type
+          - check_mode_result.diff.after.instances.0.image_id == ec2_ami_id
+          - check_mode_result.diff.after.instances.0.state == 'running'
+          - check_mode_result.diff.after.instances.0.tags.TestId == ec2_instance_tag_testid
+          - check_mode_result.diff.after.instances.0.tags.Name == ec2_instance_diff_name
+          - check_mode_result.diff.after.instances.0.metadata_options.http_tokens == 'required'
+          - check_mode_result.diff.after.instances.0.network_interfaces.0.groups == [sg.group_id]
+
+    - name: Assert the instance has not been created in check mode
+      amazon.aws.ec2_instance_info:
+        filters:
+          tag:Name: "{{ ec2_instance_diff_name }}"
+          instance-state-name: ["pending", "running"]
+      register: instance_info
+      failed_when: instance_info.instances | length != 0
+
+    - name: Create an instance without diff mode
+      amazon.aws.ec2_instance:
+        name: "{{ ec2_instance_diff_name }}-nodiff"
+        state: running
+        tags:
+          TestId: "{{ ec2_instance_tag_testid }}"
+      register: nodiff_check_mode_result
+      check_mode: true
+      diff: false
+
+    - name: Assert the diff is only returned in diff mode (create)
+      ansible.builtin.assert:
+        that:
+          - nodiff_check_mode_result is changed
+          - "'diff' not in nodiff_check_mode_result"
+
+    - name: Create an instance (DIFF)
+      amazon.aws.ec2_instance:
+        state: running
+        tags:
+          TestId: "{{ ec2_instance_tag_testid }}"
+        security_groups:
+          - "{{ sg.group_id }}"
+        user_data: "{{ ec2_instance_diff_user_data }}"
+        metadata_options:
+          http_endpoint: enabled
+          http_tokens: required
+        wait: true
+      register: result
+      diff: true
+
+    - name: Assert the diff of the new instance matches the diff in check mode
+      ansible.builtin.assert:
+        that:
+          - result is changed
+          - result.instance_ids | length == 1
+          - result.diff.before.instances == []
+          - result.diff.after.instances.0.instance_id == result.instance_ids.0
+          - result.diff.after.instances | map('combine', ignore_instance_id) | list == check_mode_result.diff.after.instances | map('combine', ignore_instance_id) | list
+
+    - name: Assert secrets are not part of the diff
+      ansible.builtin.assert:
+        that:
+          - result.diff.after.instances.0.user_data == 'VALUE_SPECIFIED_IN_NO_LOG_PARAMETER'
+          - ec2_instance_diff_secret not in (result.diff | to_json)
+          - ec2_instance_diff_secret not in (check_mode_result.diff | to_json)
+
+    - name: Create an instance without diff mode
+      amazon.aws.ec2_instance:
+        state: running
+        tags:
+          TestId: "{{ ec2_instance_tag_testid }}"
+      register: nodiff_result
+      diff: false
+
+    - name: Assert the diff is only returned in diff mode (no change)
+      ansible.builtin.assert:
+        that:
+          - nodiff_result is not changed
+          - "'diff' not in nodiff_result"
+
+    # ============================================================
+    # No change
+    - name: Run the module again (DIFF)
+      amazon.aws.ec2_instance:
+        state: running
+        tags:
+          TestId: "{{ ec2_instance_tag_testid }}"
+        security_groups:
+          - "{{ sg.group_id }}"
+        user_data: "{{ ec2_instance_diff_user_data }}"
+        metadata_options:
+          http_endpoint: enabled
+          http_tokens: required
+        wait: true
+      register: result
+      diff: true
+
+    - name: Assert there is no difference when nothing changes
+      ansible.builtin.assert:
+        that:
+          - result is not changed
+          - result.diff.before.instances | length == 1
+          - result.diff.before == result.diff.after
+
+    - name: Run the module again (CHECK MODE + DIFF)
+      amazon.aws.ec2_instance:
+        state: running
+        tags:
+          TestId: "{{ ec2_instance_tag_testid }}"
+        security_groups:
+          - "{{ sg.group_id }}"
+        wait: true
+      register: result
+      check_mode: true
+      diff: true
+
+    - name: Assert there is no difference when nothing changes (check mode)
+      ansible.builtin.assert:
+        that:
+          - result is not changed
+          - result.diff.before == result.diff.after
+
+    # ============================================================
+    # Update the instance: tags, metadata options and security groups
+    - name: Update the instance (CHECK MODE + DIFF)
+      amazon.aws.ec2_instance:
+        state: running
+        tags:
+          TestId: "{{ ec2_instance_tag_testid }}"
+          Environment: diff-mode
+        purge_tags: true
+        # security groups are intentionally not provided in the same order in the next task
+        security_groups:
+          - "{{ sg2.group_id }}"
+          - "{{ sg.group_id }}"
+        metadata_options:
+          http_tokens: optional
+        wait: true
+      register: check_mode_result
+      check_mode: true
+      diff: true
+
+    - name: Assert the diff in check mode only contains the changes
+      ansible.builtin.assert:
+        that:
+          - check_mode_result is changed
+          - check_mode_result.diff.before.instances | length == 1
+          - check_mode_result.diff.after.instances | length == 1
+          - check_mode_result.diff.before.instances.0.instance_id == check_mode_result.diff.after.instances.0.instance_id
+          - check_mode_result.diff.before.instances.0.tags.Environment is not defined
+          - check_mode_result.diff.after.instances.0.tags.Environment == 'diff-mode'
+          - check_mode_result.diff.before.instances.0.metadata_options.http_tokens == 'required'
+          - check_mode_result.diff.after.instances.0.metadata_options.http_tokens == 'optional'
+          - check_mode_result.diff.before.instances.0.security_groups == [sg.group_id]
+          - check_mode_result.diff.after.instances.0.security_groups | sort == [sg.group_id, sg2.group_id] | sort
+          # Attributes that are not modified are identical
+          - check_mode_result.diff.before.instances.0.instance_type == check_mode_result.diff.after.instances.0.instance_type
+          - check_mode_result.diff.before.instances.0.image_id == check_mode_result.diff.after.instances.0.image_id
+          - check_mode_result.diff.before.instances.0.subnet_id == check_mode_result.diff.after.instances.0.subnet_id
+
+    - name: Update the instance (DIFF)
+      amazon.aws.ec2_instance:
+        state: running
+        tags:
+          TestId: "{{ ec2_instance_tag_testid }}"
+          Environment: diff-mode
+        purge_tags: true
+        security_groups:
+          - "{{ sg.group_id }}"
+          - "{{ sg2.group_id }}"
+        metadata_options:
+          http_tokens: optional
+        wait: true
+      register: result
+      diff: true
+
+    - name: Assert the diff matches the diff in check mode, whatever the order of the security groups
+      ansible.builtin.assert:
+        that:
+          - result is changed
+          - result.diff.before == check_mode_result.diff.before
+          - result.diff.after == check_mode_result.diff.after
+
+    - name: Gather information about the instance
+      amazon.aws.ec2_instance_info:
+        instance_ids: "{{ result.instance_ids }}"
+      register: instance_info
+
+    - name: Assert the diff reflects the instance
+      ansible.builtin.assert:
+        that:
+          - instance_info.instances.0.tags.Environment == 'diff-mode'
+          - instance_info.instances.0.metadata_options.http_tokens == 'optional'
+          - instance_info.instances.0.security_groups | map(attribute='group_id') | sort == result.diff.after.instances.0.security_groups
+
+    # ============================================================
+    # Purge the tags
+    - name: Purge tags (CHECK MODE + DIFF)
+      amazon.aws.ec2_instance:
+        state: running
+        tags:
+          TestId: "{{ ec2_instance_tag_testid }}"
+        purge_tags: true
+      register: check_mode_result
+      check_mode: true
+      diff: true
+
+    - name: Assert the purged tag is removed from the diff
+      ansible.builtin.assert:
+        that:
+          - check_mode_result is changed
+          - check_mode_result.diff.before.instances.0.tags.Environment == 'diff-mode'
+          - check_mode_result.diff.after.instances.0.tags.Environment is not defined
+          - check_mode_result.diff.after.instances.0.tags.Name == ec2_instance_diff_name
+          - check_mode_result.diff.after.instances.0.tags.TestId == ec2_instance_tag_testid
+
+    - name: Purge tags (DIFF)
+      amazon.aws.ec2_instance:
+        state: running
+        tags:
+          TestId: "{{ ec2_instance_tag_testid }}"
+        purge_tags: true
+      register: result
+      diff: true
+
+    - name: Assert the diff matches the diff in check mode
+      ansible.builtin.assert:
+        that:
+          - result is changed
+          - result.diff.after == check_mode_result.diff.after
+
+    # ============================================================
+    # Terminate the instance
+    - name: Terminate the instance (CHECK MODE + DIFF)
+      amazon.aws.ec2_instance:
+        state: absent
+      register: check_mode_result
+      check_mode: true
+      diff: true
+
+    - name: Assert the instance is in the before diff only
+      ansible.builtin.assert:
+        that:
+          - check_mode_result is changed
+          - check_mode_result.diff.before.instances | length == 1
+          - check_mode_result.diff.after.instances == []
+
+    - name: Terminate the instance (DIFF)
+      amazon.aws.ec2_instance:
+        state: absent
+      register: result
+      diff: true
+
+    - name: Assert the diff matches the diff in check mode
+      ansible.builtin.assert:
+        that:
+          - result is changed
+          - result.diff.before == check_mode_result.diff.before
+          - result.diff.after.instances == []
+          - not result.diff.after.instances
+
+    - name: Terminate the instance again (DIFF)
+      amazon.aws.ec2_instance:
+        state: absent
+      register: result
+      diff: true
+
+    - name: Assert there is nothing to terminate
+      ansible.builtin.assert:
+        that:
+          - result is not changed
+          - result.diff.before.instances == []
+          - result.diff.after.instances == []
+
+  always:
+    - name: Terminate the instances
+      amazon.aws.ec2_instance:
+        state: absent
+        filters:
+          tag:TestId: "{{ ec2_instance_tag_testid }}"
+        wait: false
+      ignore_errors: true
