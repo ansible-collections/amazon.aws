@@ -11,7 +11,7 @@
   ansible.builtin.assert:
     that:
       - iam_group.changed
-      - iam_group.iam_group.users
+      - iam_group.iam_group.users | length > 0
 
 - name: Add tag to test user
   amazon.aws.iam_user:
@@ -138,7 +138,6 @@
   ansible.builtin.assert:
     that:
       - iam_group.changed
-      - iam_group
 
 - name: Test remove group again (idempotency)
   amazon.aws.iam_group:
