@@ -67,6 +67,18 @@ def describe_global_clusters(client, **params: Dict) -> List[Dict[str, Any]]:
     return paginator.paginate(**params).build_full_result()["GlobalClusters"]
 
 
+@RDSErrorHandler.common_error_handler("fail over global cluster")
+@AWSRetry.jittered_backoff()
+def failover_global_cluster(client, **params: Dict) -> Dict[str, Any]:
+    return client.failover_global_cluster(**params)
+
+
+@RDSErrorHandler.common_error_handler("switch over global cluster")
+@AWSRetry.jittered_backoff()
+def switchover_global_cluster(client, **params: Dict) -> Dict[str, Any]:
+    return client.switchover_global_cluster(**params)
+
+
 @RDSErrorHandler.list_error_handler("describe option groups", [])
 @AWSRetry.jittered_backoff()
 def describe_option_groups(client, **params: Dict) -> List[Dict[str, Any]]:
