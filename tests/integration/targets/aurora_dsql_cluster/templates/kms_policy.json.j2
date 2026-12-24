@@ -1,0 +1,48 @@
+{
+    "Id": "aurora-dsql-integration-test",
+    "Version": "2012-10-17",
+    "Statement": [
+        {
+            "Sid": "Enable IAM User Permissions",
+            "Effect": "Allow",
+            "Principal": {
+                "AWS": "arn:{{ aws_partition }}:iam::{{ aws_account_id }}:root"
+            },
+            "Action": "kms:*",
+            "Resource": "*"
+        },
+        {
+            "Sid": "Allow Aurora DSQL to use the key",
+            "Effect": "Allow",
+            "Principal": {
+                "Service": "dsql.amazonaws.com"
+            },
+            "Action": [
+                "kms:Encrypt",
+                "kms:Decrypt",
+                "kms:ReEncrypt*",
+                "kms:GenerateDataKey"
+            ],
+            "Resource": "*",
+            "Condition": {
+                "StringLike": {
+                    "aws:SourceArn": "arn:{{ aws_partition }}:dsql:{{ aws_region }}:{{ aws_account_id }}:cluster/*"
+                }
+            }
+        },
+        {
+            "Sid": "Allow Aurora DSQL to describe the key",
+            "Effect": "Allow",
+            "Principal": {
+                "Service": "dsql.amazonaws.com"
+            },
+            "Action": "kms:DescribeKey",
+            "Resource": "*",
+            "Condition": {
+                "StringLike": {
+                    "aws:SourceArn": "arn:{{ aws_partition }}:dsql:{{ aws_region }}:{{ aws_account_id }}:cluster/*"
+                }
+            }
+        }
+    ]
+}

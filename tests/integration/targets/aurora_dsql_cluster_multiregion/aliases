@@ -1,0 +1,9 @@
+# Multi region not supported in the CI AWS account
+
+disabled
+time=10m
+
+cloud/aws
+
+aurora_dsql_cluster
+aurora_dsql_cluster_info
