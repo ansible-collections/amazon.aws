@@ -759,6 +759,8 @@
         that:
           - create_interface_endpoint_with_sg_subnets_delete_check is changed
 
+    - ansible.builtin.include_tasks: diff_mode.yml
+
   # ============================================================
   # BEGIN POST-TEST CLEANUP
   always:
