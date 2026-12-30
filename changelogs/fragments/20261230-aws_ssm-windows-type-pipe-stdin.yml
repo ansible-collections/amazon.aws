@@ -1,0 +1,3 @@
+---
+bugfixes:
+  - aws_ssm - preserve the piped input from ``type <file> | powershell -EncodedCommand ...`` when running Windows modules through S3 (https://github.com/ansible-collections/amazon.aws/issues/3096).

@@ -104,6 +104,12 @@ class WindowsCommandExecutor:
 
         # Extract PowerShell script from -EncodedCommand if present
         script_to_upload = self._decode_powershell_command(cmd_str)
+        # ansible-core runs a module as `type <file> | powershell -EncodedCommand ...`
+        # when pipelining is off. Decoding drops that prefix, and the module payload
+        # lives in the remote file, so remember the path and pipe it back in.
+        stdin_path = None
+        if not in_data:
+            stdin_path = self._piped_type_path(cmd_str)
 
         try:
             # Upload script to S3
@@ -114,6 +120,8 @@ class WindowsCommandExecutor:
                 stdin_key = f"{self._instance_id}/commands/{command_id}-stdin.txt"
                 stdin_url = self._upload_stdin_to_s3(stdin_key, in_data)
                 wrapper = self._generate_wrapper_with_stdin(presigned_url, stdin_url, mark_begin, mark_end)
+            elif stdin_path:
+                wrapper = self._generate_wrapper_with_remote_file(presigned_url, stdin_path, mark_begin, mark_end)
             else:
                 wrapper = self._generate_wrapper_without_stdin(presigned_url, mark_begin, mark_end)
 
@@ -130,6 +138,38 @@ class WindowsCommandExecutor:
         finally:
             # Clean up S3 objects
             self._cleanup_s3_objects(s3_key, stdin_key)
+
+    _TYPE_PIPE = re.compile(
+        r"""^\s*type\s+(?P<path>"[^"]+"|'[^']+'|\S+)\s*\|""",
+        re.IGNORECASE,
+    )
+
+    def _piped_type_path(self, cmd_str: str) -> Optional[str]:
+        """Return the remote file piped into an -EncodedCommand, if the command uses `type`."""
+        if "-EncodedCommand" not in cmd_str:
+            return None
+        match = self._TYPE_PIPE.match(cmd_str)
+        if not match:
+            return None
+        path = match.group("path")
+        if len(path) >= 2 and path[0] == path[-1] and path[0] in ("'", '"'):
+            path = path[1:-1]
+        return path or None
+
+    def _generate_wrapper_with_remote_file(
+        self, presigned_url: str, stdin_path: str, mark_begin: str, mark_end: str
+    ) -> str:
+        """Generate a wrapper that pipes a file already on the remote host into the script."""
+        quoted = "'" + stdin_path.replace("'", "''") + "'"
+        wrapper = self._generate_wrapper_without_stdin(presigned_url, mark_begin, mark_end)
+        needle = "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $t ; "
+        replacement = (
+            f"Get-Content -Raw -LiteralPath {quoted} | "
+            "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $t ; "
+        )
+        if needle not in wrapper:
+            return wrapper
+        return wrapper.replace(needle, replacement, 1)
 
     def _decode_powershell_command(self, cmd_str: str) -> str:
         """

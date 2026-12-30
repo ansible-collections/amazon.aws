@@ -293,3 +293,37 @@ class TestWindowsCommandExecutor:
         # Should be the decoded script "Get-Date", not the encoded command line
         assert b"Get-Date" in uploaded_body
         assert b"EncodedCommand" not in uploaded_body
+
+    def test_piped_type_path_detects_module_invocation(self, executor):
+        script = "Write-Host 'bootstrap'"
+        encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
+        cmd = r"type C:\Windows\Temp\module.ps1 | powershell -EncodedCommand " + encoded
+        assert executor._piped_type_path(cmd) == r"C:\Windows\Temp\module.ps1"
+
+    def test_piped_type_path_strips_quotes(self, executor):
+        script = "Write-Host 'bootstrap'"
+        encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
+        cmd = r'type "C:\Temp\my module.ps1" | powershell -EncodedCommand ' + encoded
+        assert executor._piped_type_path(cmd) == r"C:\Temp\my module.ps1"
+
+    def test_piped_type_path_ignores_plain_encoded_command(self, executor):
+        script = "Get-Date"
+        encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
+        cmd = "powershell -EncodedCommand " + encoded
+        assert executor._piped_type_path(cmd) is None
+
+    def test_execute_pipes_remote_type_file_into_decoded_script(self, executor, mock_dependencies):
+        script = "bootstrap"
+        encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
+        cmd = r"type C:\Windows\Temp\AnsiballZ.ps1 | powershell -EncodedCommand " + encoded
+        mock_dependencies["s3_manager"].get_url.return_value = "https://s3.example.com/script.ps1"
+        mock_dependencies["exec_communicate"].return_value = (0, "ok", "")
+
+        executor.execute(cmd, None, "BEGIN", "END")
+
+        uploaded = mock_dependencies["s3_client"].put_object.call_args_list[0][1]["Body"]
+        assert b"bootstrap" in uploaded
+        written = mock_dependencies["session_manager"].stdin_write.call_args[0][0]
+        written_text = written.decode() if isinstance(written, bytes) else written
+        assert r"Get-Content -Raw -LiteralPath 'C:\Windows\Temp\AnsiballZ.ps1' |" in written_text
+        assert mock_dependencies["s3_client"].put_object.call_count == 1
