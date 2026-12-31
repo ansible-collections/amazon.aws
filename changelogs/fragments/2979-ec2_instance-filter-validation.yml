@@ -1,0 +1,3 @@
+---
+bugfixes:
+  - ec2_instance - Wrap the default subnet ID returned by ``describe_default_subnet`` in a list when building network filters, validate subnet ID parameters (``vpc_subnet_id``, ``network.subnet_id``, and ``network_interfaces[].subnet_id``), and guard against filter values exceeding AWS's 255-character limit (https://github.com/ansible-collections/amazon.aws/issues/2979).

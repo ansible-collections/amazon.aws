@@ -1307,6 +1307,7 @@ instances:
             sample: vpc-0011223344
 """
 
+import re
 import time
 import uuid
 from collections import namedtuple
@@ -1356,6 +1357,52 @@ from ansible_collections.amazon.aws.plugins.module_utils.tagging import boto3_ta
 from ansible_collections.amazon.aws.plugins.module_utils.tagging import boto3_tag_specifications
 from ansible_collections.amazon.aws.plugins.module_utils.tower import tower_callback_script
 from ansible_collections.amazon.aws.plugins.module_utils.transformation import ansible_dict_to_boto3_filter_list
+
+AWS_MAX_FILTER_VALUE_LENGTH = 255
+SUBNET_ID_RE = re.compile(r"\Asubnet-[0-9a-f]{8}(?:[0-9a-f]{9})?\Z")
+
+
+def _validate_subnet_id(module: AnsibleAWSModule, param_name: str, subnet_id: Any) -> None:
+    if subnet_id is None or subnet_id == "":
+        return
+    if not isinstance(subnet_id, str) or not SUBNET_ID_RE.fullmatch(subnet_id):
+        raw_value = str(subnet_id)
+        display_value = raw_value if len(raw_value) <= 64 else f"{raw_value[:61]}..."
+        module.fail_json(
+            msg=(
+                f"Invalid {param_name} '{display_value}'. "
+                "Expected a valid AWS subnet ID matching 'subnet-xxxxxxxx' or 'subnet-xxxxxxxxxxxxxxxxx'."
+            )
+        )
+
+
+def validate_subnet_ids(module: AnsibleAWSModule) -> None:
+    _validate_subnet_id(module, "vpc_subnet_id", module.params.get("vpc_subnet_id"))
+    network = module.params.get("network")
+    if isinstance(network, dict):
+        _validate_subnet_id(module, "network.subnet_id", network.get("subnet_id"))
+    network_interfaces = module.params.get("network_interfaces")
+    if isinstance(network_interfaces, list):
+        for idx, interface in enumerate(network_interfaces):
+            if isinstance(interface, dict):
+                _validate_subnet_id(module, f"network_interfaces[{idx}].subnet_id", interface.get("subnet_id"))
+
+
+def validate_filters(module: AnsibleAWSModule, boto3_filters: List[Dict[str, Any]]) -> None:
+    for filter_item in boto3_filters:
+        filter_name = filter_item.get("Name", "")
+        values = filter_item.get("Values", [])
+        if isinstance(values, str):
+            values = [values]
+        if isinstance(values, (list, tuple)):
+            for value in values:
+                if isinstance(value, str) and len(value) > AWS_MAX_FILTER_VALUE_LENGTH:
+                    module.fail_json(
+                        msg=(
+                            f"Filter '{filter_name}' contains a value of length {len(value)}, "
+                            f"which exceeds the AWS maximum of {AWS_MAX_FILTER_VALUE_LENGTH} characters."
+                        )
+                    )
 
 
 def build_volume_spec(params: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -2046,7 +2093,9 @@ def find_instances(
                 sanitized_filters[key.replace("_", "-")] = filters[key]
             else:
                 sanitized_filters[key] = filters[key]
-        params = dict(Filters=ansible_dict_to_boto3_filter_list(sanitized_filters))
+        boto3_filters = ansible_dict_to_boto3_filter_list(sanitized_filters)
+        validate_filters(module, boto3_filters)
+        params = dict(Filters=boto3_filters)
 
     instances = []
     for reservation in describe_instances(client, **params):
@@ -2600,13 +2649,14 @@ def build_network_filters(client, module: AnsibleAWSModule) -> Dict[str, List[st
         "interfaces"
     )
     if module.params.get("vpc_subnet_id"):
+        _validate_subnet_id(module, "vpc_subnet_id", module.params.get("vpc_subnet_id"))
         filters["subnet-id"] = [module.params.get("vpc_subnet_id")]
     elif network_interfaces_ids:
         filters["network-interface.network-interface-id"] = [
             eni["id"] if isinstance(eni, dict) else eni for eni in network_interfaces_ids
         ]
     else:
-        filters["subnet-id"] = describe_default_subnet(client, module)
+        filters["subnet-id"] = [describe_default_subnet(client, module)]
     return filters
 
 
@@ -2810,6 +2860,8 @@ def main():
             module.warn(
                 "the source_dest_check option has been set therefore network.source_dest_check will be ignored."
             )
+
+    validate_subnet_ids(module)
 
     state = module.params.get("state")
 
