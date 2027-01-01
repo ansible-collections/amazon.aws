@@ -892,6 +892,43 @@
           - "'throughput' in gp3_volume.volume"
           - gp3_volume.volume.throughput == 131
 
+    - name: Create a gp3a volume below the gp3 IOPS minimum
+      amazon.aws.ec2_vol:
+        zone: "{{ availability_zone }}"
+        volume_type: gp3a
+        volume_size: 10
+        iops: 1000
+        throughput: 150
+        tags:
+          ResourcePrefix: "{{ resource_prefix }}"
+      register: gp3a_volume
+
+    - name: Verify the gp3a volume settings
+      ansible.builtin.assert:
+        that:
+          - gp3a_volume is changed
+          - gp3a_volume.volume_type == 'gp3a'
+          - gp3a_volume.volume.iops == 1000
+          - gp3a_volume.volume.throughput == 150
+
+    - name: Reapply the same gp3a volume settings
+      amazon.aws.ec2_vol:
+        id: "{{ gp3a_volume.volume_id }}"
+        zone: "{{ availability_zone }}"
+        volume_type: gp3a
+        modify_volume: true
+        iops: 1000
+        throughput: 150
+        tags:
+          ResourcePrefix: "{{ resource_prefix }}"
+      register: gp3a_repeat
+
+    - name: Verify the gp3a volume is unchanged
+      ansible.builtin.assert:
+        that:
+          - gp3a_repeat is not changed
+          - gp3a_repeat.volume_id == gp3a_volume.volume_id
+
     # Multi-Attach disk
     - name: Create disk with multi-attach enabled
       amazon.aws.ec2_vol:
@@ -1007,6 +1044,7 @@
         - "{{ attach_new_vol_from_snapshot_result }}"
         - "{{ dot_volume }}"
         - "{{ gp3_volume }}"
+        - "{{ gp3a_volume }}"
         - "{{ multi_attach_disk }}"
         - "{{ volume_without_tag }}"
 
