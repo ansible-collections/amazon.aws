@@ -32,15 +32,16 @@ options:
     type: int
   volume_type:
     description:
-      - Type of EBS volume; V(standard) (magnetic), V(gp2) (SSD), V(gp3) (SSD), V(io1) (Provisioned IOPS), V(io2) (Provisioned IOPS),
-        V(st1) (Throughput Optimized HDD), V(sc1) (Cold HDD).
+      - EBS volume types include V(standard) (magnetic), V(gp2) and V(gp3) (General Purpose SSD), V(gp3a) (General Purpose Adaptive SSD),
+        V(io1) and V(io2) (Provisioned IOPS), V(st1) (Throughput Optimized HDD) and V(sc1) (Cold HDD).
       - V(standard) is the old EBS default and continues to remain the Ansible default for backwards compatibility.
     default: standard
-    choices: ['standard', 'gp2', 'io1', 'st1', 'sc1', 'gp3', 'io2']
+    choices: ['standard', 'gp2', 'io1', 'st1', 'sc1', 'gp3', 'gp3a', 'io2']
     type: str
   iops:
     description:
-      - The provisioned IOPs you want to associate with this volume (integer).
+      - The number of IOPS to provision for the volume.
+      - V(gp3) supports 3000 to 80000 IOPS and V(gp3a) supports 1000 to 80000 IOPS. Both default to 3000 IOPS on creation.
     type: int
   encrypted:
     description:
@@ -91,8 +92,8 @@ options:
     version_added: 1.4.0
   throughput:
     description:
-      - Volume throughput in MB/s.
-      - This parameter is only valid for gp3 volumes.
+      - Volume throughput in MiB/s.
+      - This parameter is only valid for V(gp3) and V(gp3a) volumes.
       - Valid range is from 125 to 2000.
     type: int
     version_added: 1.4.0
@@ -522,9 +523,7 @@ def create_volume(module: AnsibleAWSModule, ec2_conn, zone: str) -> Tuple[Dict[s
 
         if iops:
             additional_params["Iops"] = int(iops)
-
-        # Use the default value if any iops has been specified when volume_type=gp3
-        if volume_type == "gp3" and not iops:
+        elif volume_type in ("gp3", "gp3a"):
             additional_params["Iops"] = 3000
 
         if throughput:
@@ -851,7 +850,7 @@ def main():
         id=dict(),
         name=dict(),
         volume_size=dict(type="int"),
-        volume_type=dict(default="standard", choices=["standard", "gp2", "io1", "st1", "sc1", "gp3", "io2"]),
+        volume_type=dict(default="standard", choices=["standard", "gp2", "io1", "st1", "sc1", "gp3", "gp3a", "io2"]),
         iops=dict(type="int"),
         encrypted=dict(default=False, type="bool"),
         kms_key_id=dict(),
@@ -889,19 +888,21 @@ def main():
     multi_attach = module.params.get("multi_attach")
     volume_initialization_rate = module.params.get("volume_initialization_rate")
 
-    if iops:
+    if iops is not None:
         if volume_type in ("gp2", "st1", "sc1", "standard"):
             module.fail_json(msg="IOPS is not supported for gp2, st1, sc1, or standard volumes.")
 
-        if volume_type == "gp3" and (int(iops) < 3000 or int(iops) > 80000):
-            module.fail_json(msg="For a gp3 volume type, IOPS values must be between 3000 and 80000.")
+        if volume_type in ("gp3", "gp3a"):
+            min_iops = 1000 if volume_type == "gp3a" else 3000
+            if not min_iops <= iops <= 80000:
+                module.fail_json(msg=f"For {volume_type} volumes, IOPS must be between {min_iops} and 80000.")
 
         if volume_type in ("io1", "io2") and (int(iops) < 100 or int(iops) > 64000):
             module.fail_json(msg="For io1 and io2 volume types, IOPS values must be between 100 and 64000.")
 
-    if throughput:
-        if volume_type != "gp3":
-            module.fail_json(msg="Throughput is only supported for gp3 volume.")
+    if throughput is not None:
+        if volume_type not in ("gp3", "gp3a"):
+            module.fail_json(msg="Throughput is only supported for gp3 and gp3a volumes.")
         if throughput < 125 or throughput > 2000:
             module.fail_json(msg="Throughput values must be between 125 and 2000.")
 
