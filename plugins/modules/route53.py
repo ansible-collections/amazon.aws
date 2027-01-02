@@ -16,6 +16,8 @@ options:
   state:
     description:
       - Specifies the state of the resource record.
+      - O(state=get) has been deprecated and will be removed in a release after 2028-06-01.
+        Please use the M(amazon.aws.route53_info) module with O(amazon.aws.route53_info#module:query=record_sets) instead.
     required: true
     aliases: [ 'command' ]
     choices: [ 'present', 'absent', 'get', 'create', 'delete' ]
@@ -327,21 +329,21 @@ EXAMPLES = r"""
     wait: true
 
 - name: Retrieve the details for new.foo.com
-  amazon.aws.route53:
-    state: get
-    zone: foo.com
-    record: new.foo.com
+  amazon.aws.route53_info:
+    query: record_sets
+    hosted_zone_id: Z2AABBCCDDEEFF
+    record_name: new.foo.com
     type: A
   register: rec
 
-- name: Delete new.foo.com A record using the results from the get command
+- name: Delete new.foo.com A record using the results from route53_info
   amazon.aws.route53:
     state: absent
     zone: foo.com
-    record: "{{ rec.set.record }}"
-    ttl: "{{ rec.set.ttl }}"
-    type: "{{ rec.set.type }}"
-    value: "{{ rec.set.value }}"
+    record: "{{ rec.resource_record_sets[0].name }}"
+    ttl: "{{ rec.resource_record_sets[0].ttl }}"
+    type: "{{ rec.resource_record_sets[0].type }}"
+    value: "{{ rec.resource_record_sets[0].resource_records | map(attribute='value') | list }}"
 
 # Add an AAAA record.  Note that because there are colons in the value
 # that the IPv6 address must be quoted. Also shows using the old form command=create.
@@ -386,23 +388,22 @@ EXAMPLES = r"""
     alias_hosted_zone_id: "{{ elb_zone_id }}"
 
 - name: Retrieve the details for elb.foo.com
-  amazon.aws.route53:
-    state: get
-    zone: foo.com
-    record: elb.foo.com
+  amazon.aws.route53_info:
+    query: record_sets
+    hosted_zone_id: Z2AABBCCDDEEFF
+    record_name: elb.foo.com
     type: A
   register: rec
 
-- name: Delete an alias record using the results from the get command
+- name: Delete an alias record using the results from route53_info
   amazon.aws.route53:
     state: absent
     zone: foo.com
-    record: "{{ rec.set.record }}"
-    ttl: "{{ rec.set.ttl }}"
-    type: "{{ rec.set.type }}"
-    value: "{{ rec.set.value }}"
+    record: "{{ rec.resource_record_sets[0].name }}"
+    type: "{{ rec.resource_record_sets[0].type }}"
+    value: "{{ rec.resource_record_sets[0].alias_target.dns_name }}"
     alias: true
-    alias_hosted_zone_id: "{{ rec.set.alias_hosted_zone_id }}"
+    alias_hosted_zone_id: "{{ rec.resource_record_sets[0].alias_target.hosted_zone_id }}"
 
 - name: Add an alias record that points to an Amazon ELB and evaluates it health
   amazon.aws.route53:
@@ -705,6 +706,11 @@ def main():
         command_in = "delete"
     elif module.params["state"] == "get":
         command_in = "get"
+        module.deprecate(
+            "The 'get' state is deprecated. Please use the amazon.aws.route53_info module instead.",
+            date="2028-06-01",
+            collection_name="amazon.aws",
+        )
 
     zone_in = (module.params.get("zone") or "").lower()
     hosted_zone_id_in = module.params.get("hosted_zone_id")

@@ -1,1 +1,1 @@
-plugins/modules/route53.py validate-modules:parameter-state-invalid-choice # route53_info needs improvements before we can deprecate this
+plugins/modules/route53.py validate-modules:parameter-state-invalid-choice # deprecated 'get' state kept for backward compatibility until 2028-06-01
