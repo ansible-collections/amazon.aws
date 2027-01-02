@@ -64,13 +64,33 @@ options:
     description:
       - "The first name in the lexicographic ordering of domain names that you want
         the list_command: record_sets to start listing from."
+      - Mutually exclusive with O(record_name).
     required: false
     type: str
+  record_name:
+    description:
+      - The full name of the DNS record to return when O(query=record_sets).
+      - Only record sets with exactly this name are returned. The match is case-insensitive and the trailing dot is optional.
+      - Use with O(type) and O(set_identifier) to look up a specific record set.
+      - Mutually exclusive with O(start_record_name).
+    required: false
+    type: str
+    version_added: 12.3.0
+  set_identifier:
+    description:
+      - Only return the record set with this identifier.
+      - Requires O(record_name).
+    required: false
+    type: str
+    version_added: 12.3.0
   type:
     description:
       - The type of DNS record.
+      - When used with O(start_record_name), the type to start listing from.
+      - When used with O(record_name), only record sets of this type are returned.
+      - Support for V(SSHFP) was added in release 12.3.0.
     required: false
-    choices: [ 'A', 'CNAME', 'MX', 'AAAA', 'TXT', 'PTR', 'SRV', 'SPF', 'CAA', 'NS', 'NAPTR', 'SOA', 'DS' ]
+    choices: [ 'A', 'CNAME', 'MX', 'AAAA', 'TXT', 'PTR', 'SRV', 'SPF', 'CAA', 'NS', 'NAPTR', 'SOA', 'DS', 'SSHFP' ]
     type: str
   dns_name:
     description:
@@ -202,6 +222,23 @@ EXAMPLES = r"""
         hosted_zone_id: "{{ AWSINFO.zone_id }}"
         start_record_name: "host1.workshop.test.io"
       register: RECORDS
+
+- name: Retrieve a specific record
+  amazon.aws.route53_info:
+    query: record_sets
+    hosted_zone_id: ZZZ1111112222
+    record_name: www.example.com
+    type: A
+  register: record
+
+- name: Retrieve a specific weighted record
+  amazon.aws.route53_info:
+    query: record_sets
+    hosted_zone_id: ZZZ1111112222
+    record_name: www.example.com
+    type: CNAME
+    set_identifier: "host1@www"
+  register: weighted_record
 """
 
 RETURN = r"""
@@ -647,6 +684,39 @@ def list_health_checks():
     return {"health_checks": snaked_health_checks}
 
 
+def _normalize_record_name(name):
+    # Route 53 returns special characters as octal escape codes, for example "\052" for "*"
+    return name.encode().decode("unicode_escape").lower().rstrip(".")
+
+
+@AWSRetry.jittered_backoff()
+def _list_record_sets_by_name(hosted_zone_id, record_name):
+    params = dict(HostedZoneId=hosted_zone_id, StartRecordName=record_name)
+    wanted_name = _normalize_record_name(record_name)
+    record_sets = []
+
+    # Record sets are sorted by name, so stop once the next page starts with a different name
+    for page in client.get_paginator("list_resource_record_sets").paginate(**params):
+        record_sets.extend(r for r in page["ResourceRecordSets"] if _normalize_record_name(r["Name"]) == wanted_name)
+        if _normalize_record_name(page.get("NextRecordName", "")) != wanted_name:
+            break
+
+    return record_sets
+
+
+def get_matching_record_sets(hosted_zone_id):
+    record_type = module.params.get("type")
+    set_identifier = module.params.get("set_identifier")
+
+    record_sets = _list_record_sets_by_name(hosted_zone_id, module.params.get("record_name"))
+    if record_type:
+        record_sets = [r for r in record_sets if r["Type"] == record_type]
+    if set_identifier:
+        record_sets = [r for r in record_sets if r.get("SetIdentifier") == set_identifier]
+
+    return record_sets[: module.params.get("max_items")]
+
+
 def record_sets_details():
     params = dict()
 
@@ -655,12 +725,16 @@ def record_sets_details():
     else:
         module.fail_json(msg="Hosted Zone Id is required")
 
+    if module.params.get("record_name"):
+        record_sets = get_matching_record_sets(params["HostedZoneId"])
+        return {"resource_record_sets": [camel_dict_to_snake_dict(record_set) for record_set in record_sets]}
+
     if module.params.get("start_record_name"):
         params["StartRecordName"] = module.params.get("start_record_name")
 
     # Check that both params are set if type is applied
     if module.params.get("type") and not module.params.get("start_record_name"):
-        module.fail_json(msg="start_record_name must be specified if type is set")
+        module.fail_json(msg="start_record_name or record_name must be specified if type is set")
 
     if module.params.get("type"):
         params["StartRecordType"] = module.params.get("type")
@@ -724,9 +798,26 @@ def main():
         next_marker=dict(),
         delegation_set_id=dict(),
         start_record_name=dict(),
+        record_name=dict(),
+        set_identifier=dict(),
         type=dict(
             type="str",
-            choices=["A", "CNAME", "MX", "AAAA", "TXT", "PTR", "SRV", "SPF", "CAA", "NS", "NAPTR", "SOA", "DS"],
+            choices=[
+                "A",
+                "CNAME",
+                "MX",
+                "AAAA",
+                "TXT",
+                "PTR",
+                "SRV",
+                "SPF",
+                "CAA",
+                "NS",
+                "NAPTR",
+                "SOA",
+                "DS",
+                "SSHFP",
+            ],
         ),
         dns_name=dict(),
         resource_id=dict(type="list", aliases=["resource_ids"], elements="str"),
@@ -750,7 +841,9 @@ def main():
         supports_check_mode=True,
         mutually_exclusive=[
             ["hosted_zone_method", "health_check_method"],
+            ["start_record_name", "record_name"],
         ],
+        required_by={"set_identifier": ("record_name",)},
         check_boto3=False,
     )
 

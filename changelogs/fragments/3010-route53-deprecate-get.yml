@@ -1,0 +1,6 @@
+---
+minor_changes:
+  - route53_info - Add the ``record_name`` and ``set_identifier`` options to look up specific record sets when ``query=record_sets`` (https://github.com/ansible-collections/amazon.aws/issues/3010).
+  - route53_info - Add support for ``type=SSHFP`` (https://github.com/ansible-collections/amazon.aws/issues/3010).
+deprecated_features:
+  - route53 - ``state=get`` has been deprecated and will be removed in a release after 2028-06-01. Use the ``amazon.aws.route53_info`` module with ``query=record_sets`` and ``record_name`` instead (https://github.com/ansible-collections/amazon.aws/issues/3010).

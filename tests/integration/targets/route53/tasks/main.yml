@@ -135,6 +135,28 @@
         record_set: "{{ get_result.resource_record_sets[0] }}"
         qdn_record: qdn_test.{{ zone_one }}
 
+    - name: Get A record using exact match of route53_info module
+      amazon.aws.route53_info:
+        query: record_sets
+        hosted_zone_id: "{{ z1.zone_id }}"
+        record_name: qdn_test.{{ zone_one }}
+        type: A
+      register: info_result
+    - ansible.builtin.assert:
+        that:
+          - info_result.resource_record_sets == get_result.resource_record_sets
+
+    - name: Get a record that does not exist using exact match of route53_info module
+      amazon.aws.route53_info:
+        query: record_sets
+        hosted_zone_id: "{{ z1.zone_id }}"
+        record_name: notfound.{{ zone_one }}
+        type: A
+      register: info_result
+    - ansible.builtin.assert:
+        that:
+          - info_result.resource_record_sets | length == 0
+
     - name: Check boto3 compat get data
       ansible.builtin.assert:
         that:
@@ -1059,6 +1081,24 @@
           - get_latency_result.set.region is defined
           - get_latency_result.set.routing_region == "us-east-1"
           - get_latency_result.set.region == "us-east-1"
+
+    - name: Get latency record by set_identifier using route53_info
+      amazon.aws.route53_info:
+        query: record_sets
+        hosted_zone_id: "{{ z1.zone_id }}"
+        record_name: latency-test.{{ zone_one }}
+        type: A
+        set_identifier: "{{ item }}"
+      loop:
+        - latencyhost@www
+        - unknown@www
+      register: info_latency_result
+    - ansible.builtin.assert:
+        that:
+          - info_latency_result.results[0].resource_record_sets | length == 1
+          - info_latency_result.results[0].resource_record_sets[0].set_identifier == "latencyhost@www"
+          - info_latency_result.results[0].resource_record_sets[0].region == "us-east-1"
+          - info_latency_result.results[1].resource_record_sets | length == 0
 
   # ------------------------------------------------------
   # Cleanup
